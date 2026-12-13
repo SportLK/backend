@@ -1,11 +1,10 @@
 const mysql = require('mysql2/promise');
-const path = require('path');
-require('dotenv').config({ path: path.resolve(__dirname, '../../../.env') });
+const { createDbConnection } = require('./tidb-connection');
 
 async function addColumnIfNotExists(conn, table, column, definition) {
   const [rows] = await conn.query(
     `SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?`,
-    [process.env.DB_NAME, table, column]
+    [process.env.DB_NAME || 'sportlk_db', table, column]
   );
   if (rows.length === 0) {
     console.log(`Adding column ${table}.${column}...`);
@@ -17,16 +16,9 @@ async function addColumnIfNotExists(conn, table, column, definition) {
 }
 
 async function runMigration() {
-  const conn = await mysql.createConnection({
-    host: process.env.DB_HOST,
-    port: parseInt(process.env.DB_PORT || '3306', 10),
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD,
-    database: process.env.DB_NAME || 'sportlk_db',
-    ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : undefined,
-  });
+  const conn = await createDbConnection(mysql, 'DB');
 
-  console.log('Connected to the configured MySQL database, updating columns...');
+  console.log('Connected to the configured database, updating columns...');
 
   // 1. users
   await addColumnIfNotExists(conn, 'users', 'city', 'VARCHAR(100) NULL AFTER full_name');

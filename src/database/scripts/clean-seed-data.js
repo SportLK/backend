@@ -1,18 +1,10 @@
 const mysql = require('mysql2/promise');
-const path = require('path');
-require('dotenv').config({ path: path.resolve(__dirname, '../../../.env') });
+const { createDbConnection } = require('./tidb-connection');
 
 async function cleanSeedData() {
-  const conn = await mysql.createConnection({
-    host: process.env.DB_HOST,
-    port: parseInt(process.env.DB_PORT || '3306', 10),
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD,
-    database: process.env.DB_NAME || 'sportlk_db',
-    ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : undefined
-  });
+  const conn = await createDbConnection(mysql, 'DB');
 
-  console.log('Cleaning seed data from the configured MySQL database...');
+  console.log('Cleaning seed data from the configured database...');
   await conn.query('SET FOREIGN_KEY_CHECKS = 0;');
   await conn.query('TRUNCATE TABLE match_scores;');
   await conn.query('TRUNCATE TABLE matches;');

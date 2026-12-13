@@ -10,7 +10,14 @@ import { VenueFacility } from './venue-facility.entity';
 import { VenueBooking } from './venue-booking.entity';
 import { Tournament } from './tournament.entity';
 
+const numericTransformer = {
+  to: (value: number | null | undefined) => value,
+  from: (value: string | number | null | undefined) =>
+    value === null || value === undefined ? 0 : Number(value),
+};
+
 @Entity('venues')
+@Index('idx_venues_active_coords', ['isActive', 'latitude', 'longitude'])
 export class Venue {
   @PrimaryGeneratedColumn({ type: 'bigint' })
   id: string;
@@ -18,17 +25,26 @@ export class Venue {
   @Column({ name: 'venue_name', length: 150 })
   venueName: string;
 
-  // MySQL 8.0 spatial POINT column for geospatial radius queries
+  // Indexed WGS-84 coordinates (compatible with both TiDB Cloud and MySQL 8)
   @Column({
-    name: 'location_coordinates',
-    type: 'point',
-    spatialFeatureType: 'Point',
-    srid: 4326,
-    nullable: false,
-    select: false,
+    name: 'latitude',
+    type: 'decimal',
+    precision: 10,
+    scale: 7,
+    default: 0.0,
+    transformer: numericTransformer,
   })
-  @Index({ spatial: true })
-  locationCoordinates: string;
+  latitude: number;
+
+  @Column({
+    name: 'longitude',
+    type: 'decimal',
+    precision: 10,
+    scale: 7,
+    default: 0.0,
+    transformer: numericTransformer,
+  })
+  longitude: number;
 
   @Column({ name: 'address_line', length: 255 })
   addressLine: string;

@@ -6,7 +6,11 @@
     "build": "nest build",
     "start": "nest start",
     "start:dev": "nest start --watch",
-    "start:prod": "node dist/main"
+    "start:prod": "node dist/main",
+    "db:check": "node src/database/scripts/test-connection.js",
+    "db:init:tidb": "node src/database/scripts/init-tidb.js",
+    "db:migrate:from-railway": "node src/database/scripts/migrate-railway-to-tidb.js",
+    "db:clean-seed": "node src/database/scripts/clean-seed-data.js"
   },
   "engines": {
     "node": ">=20"

@@ -1,14 +1,7 @@
 const mysql = require('mysql2/promise');
-const path = require('path');
-require('dotenv').config({ path: path.resolve(__dirname, '../../../.env') });
+const { buildMysql2Config, createDbConnection } = require('./tidb-connection');
 
-const config = {
-  host: process.env.DB_HOST || '127.0.0.1',
-  port: Number(process.env.DB_PORT || 3306),
-  user: process.env.DB_USER || 'root',
-  password: process.env.DB_PASSWORD || '',
-  database: process.env.DB_NAME || 'sportlk_db',
-};
+const config = buildMysql2Config('DB');
 
 async function addColumn(connection, table, column, definition) {
   const [columns] = await connection.query(
@@ -40,7 +33,7 @@ async function ensureSportTypes(connection, table) {
 }
 
 async function migrate() {
-  const connection = await mysql.createConnection(config);
+  const connection = await createDbConnection(mysql, 'DB');
   try {
     await addColumn(connection, 'role_applications', 'reviewed_by_organizer_id', 'BIGINT NULL AFTER reviewed_by_admin_id');
     await addColumn(connection, 'role_applications', 'assigned_organizer_id', 'BIGINT NULL AFTER user_id');

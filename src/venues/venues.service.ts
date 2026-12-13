@@ -1,4 +1,4 @@
-﻿import {
+import {
   Injectable,
   NotFoundException,
   InternalServerErrorException,
@@ -45,11 +45,12 @@ export class VenuesService {
     await queryRunner.startTransaction();
 
     try {
-      // 1. Insert Venue using MySQL POINT(longitude, latitude) with SRID 4326
+      // 1. Insert Venue with indexed WGS-84 coordinates (TiDB Cloud & MySQL compatible)
       const insertResult = await queryRunner.query(
         `INSERT INTO venues (
           venue_name,
-          location_coordinates,
+          latitude,
+          longitude,
           address_line,
           city,
           district,
@@ -57,21 +58,11 @@ export class VenuesService {
           contact_phone,
           hourly_base_rate,
           is_active
-        ) VALUES (
-          ?,
-          ST_SRID(POINT(?, ?), 4326),
-          ?,
-          ?,
-          ?,
-          ?,
-          ?,
-          ?,
-          1
-        )`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
         [
           venueName,
-          longitude,
           latitude,
+          longitude,
           addressLine,
           city,
           district || null,
@@ -135,8 +126,8 @@ export class VenuesService {
         v.hourly_base_rate as hourlyBaseRate,
         v.is_active as isActive,
         v.created_at as createdAt,
-        ST_X(v.location_coordinates) as longitude,
-        ST_Y(v.location_coordinates) as latitude
+        v.longitude as longitude,
+        v.latitude as latitude
       FROM venues v
       WHERE v.is_active = 1
       ${city ? 'AND v.city = ?' : ''}
@@ -180,38 +171,67 @@ export class VenuesService {
   }
 
   /**
-   * Geospatial Nearby Search using MySQL ST_Distance_Sphere
-   * Finds venues within radius (km) sorted from closest to farthest
+   * Geospatial Nearby Search using standard SQL Haversine spherical distance
+   * Finds venues within radius (km) sorted from closest to farthest (TiDB & MySQL compatible)
    */
   async findNearby(query: NearbyVenuesQueryDto): Promise<any[]> {
     const { latitude, longitude, radiusInKm = 15, sportType, city } = query;
     const radiusInMeters = radiusInKm * 1000;
 
-    // MySQL Spatial query using ST_Distance_Sphere(POINT1, POINT2)
+    // Bounding-box pre-filter allows the (is_active, latitude, longitude) B-tree index to prune rows
+    const latDelta = radiusInKm / 110.574;
+    const minLat = Math.max(-90, latitude - latDelta);
+    const maxLat = Math.min(90, latitude + latDelta);
+    const cosLat = Math.cos((latitude * Math.PI) / 180);
+
+    let lngClause = '';
+    const lngParams: number[] = [];
+    if (Math.abs(cosLat) > 0.05) {
+      const lngDelta = radiusInKm / (111.32 * Math.abs(cosLat));
+      const minLng = longitude - lngDelta;
+      const maxLng = longitude + lngDelta;
+      if (minLng >= -180 && maxLng <= 180) {
+        lngClause = 'AND v.longitude BETWEEN ? AND ?';
+        lngParams.push(minLng, maxLng);
+      }
+    }
+
     const sql = `
-      SELECT 
-        v.id,
-        v.venue_name as venueName,
-        v.address_line as addressLine,
-        v.city,
-        v.district,
-        v.province,
-        v.contact_phone as contactPhone,
-        v.hourly_base_rate as hourlyBaseRate,
-        v.is_active as isActive,
-        ST_X(v.location_coordinates) as longitude,
-        ST_Y(v.location_coordinates) as latitude,
-        ROUND(ST_Distance_Sphere(v.location_coordinates, ST_SRID(POINT(?, ?), 4326))) AS distanceMeters
-      FROM venues v
-      WHERE v.is_active = 1
-        ${city ? 'AND v.city = ?' : ''}
-        AND ST_Distance_Sphere(v.location_coordinates, ST_SRID(POINT(?, ?), 4326)) <= ?
-      ORDER BY distanceMeters ASC
+      SELECT * FROM (
+        SELECT
+          v.id,
+          v.venue_name as venueName,
+          v.address_line as addressLine,
+          v.city,
+          v.district,
+          v.province,
+          v.contact_phone as contactPhone,
+          v.hourly_base_rate as hourlyBaseRate,
+          v.is_active as isActive,
+          v.longitude as longitude,
+          v.latitude as latitude,
+          ROUND(
+            6371000 * ACOS(
+              LEAST(1.0, GREATEST(-1.0,
+                COS(RADIANS(?)) * COS(RADIANS(v.latitude)) *
+                COS(RADIANS(v.longitude) - RADIANS(?)) +
+                SIN(RADIANS(?)) * SIN(RADIANS(v.latitude))
+              ))
+            )
+          ) AS distanceMeters
+        FROM venues v
+        WHERE v.is_active = 1
+          AND v.latitude BETWEEN ? AND ?
+          ${lngClause}
+          ${city ? 'AND v.city = ?' : ''}
+      ) AS nearby
+      WHERE nearby.distanceMeters <= ?
+      ORDER BY nearby.distanceMeters ASC
     `;
 
-    const params: any[] = [longitude, latitude];
+    const params: any[] = [latitude, longitude, latitude, minLat, maxLat, ...lngParams];
     if (city) params.push(city);
-    params.push(longitude, latitude, radiusInMeters);
+    params.push(radiusInMeters);
 
     const rawVenues = await this.dataSource.query(sql, params);
 
@@ -267,8 +287,8 @@ export class VenuesService {
         v.hourly_base_rate as hourlyBaseRate,
         v.is_active as isActive,
         v.created_at as createdAt,
-        ST_X(v.location_coordinates) as longitude,
-        ST_Y(v.location_coordinates) as latitude
+        v.longitude as longitude,
+        v.latitude as latitude
       FROM venues v
       WHERE v.id = ?`,
       [id],
@@ -322,9 +342,13 @@ export class VenuesService {
     if (hourlyBaseRate !== undefined) { updates.push('hourly_base_rate = ?'); params.push(hourlyBaseRate); }
     if ((updateVenueDto as any).isActive !== undefined) { updates.push('is_active = ?'); params.push((updateVenueDto as any).isActive ? 1 : 0); }
 
-    if (latitude !== undefined && longitude !== undefined) {
-      updates.push('location_coordinates = ST_SRID(POINT(?, ?), 4326)');
-      params.push(longitude, latitude);
+    if (latitude !== undefined) {
+      updates.push('latitude = ?');
+      params.push(latitude);
+    }
+    if (longitude !== undefined) {
+      updates.push('longitude = ?');
+      params.push(longitude);
     }
 
     if (updates.length > 0) {

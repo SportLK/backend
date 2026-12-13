@@ -1,7 +1,9 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { ALL_ENTITIES } from './database/entities';
+import { AppController } from './app.controller';
+import { AppService } from './app.service';
+import { buildDatabaseConfig } from './database/db-config';
 import { MatchesModule } from './matches/matches.module';
 import { StatisticsModule } from './statistics/statistics.module';
 import { TeamsModule } from './teams/teams.module';
@@ -32,20 +34,8 @@ import { TournamentsModule } from './tournaments/tournaments.module';
         return config;
       },
     }),
-    TypeOrmModule.forRoot({
-      type: 'mysql',
-      host: process.env.DB_HOST ?? '127.0.0.1',
-      port: Number(process.env.DB_PORT ?? 3306),
-      username: process.env.DB_USER ?? 'root',
-      password: process.env.DB_PASSWORD ?? '',
-      database: process.env.DB_NAME ?? 'sportlk_db',
-      entities: ALL_ENTITIES,
-      autoLoadEntities: true,
-      synchronize:
-        process.env.DB_SYNCHRONIZE === 'true' ||
-        (process.env.DB_SYNCHRONIZE !== 'false' && process.env.NODE_ENV !== 'production'),
-      retryAttempts: 3,
-      ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : undefined,
+    TypeOrmModule.forRootAsync({
+      useFactory: () => buildDatabaseConfig(),
     }),
     UsersModule,
     CommonModule,
@@ -60,5 +50,7 @@ import { TournamentsModule } from './tournaments/tournaments.module';
     StatisticsModule,
     TournamentsModule,
   ],
+  controllers: [AppController],
+  providers: [AppService],
 })
 export class AppModule {}

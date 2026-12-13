@@ -1,4 +1,4 @@
-﻿import {
+import {
   Controller,
   Get,
   Post,
@@ -36,7 +36,7 @@ export class VenuesController {
 
   /**
    * GET /api/v1/venues/nearby
-   * Player location-based nearby grounds search (ST_Distance_Sphere)
+   * Player location-based nearby grounds search (Haversine spherical radius)
    */
   @Get('nearby')
   findNearby(@Query() query: NearbyVenuesQueryDto) {

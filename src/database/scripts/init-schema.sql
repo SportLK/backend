@@ -141,11 +141,12 @@ CREATE TABLE IF NOT EXISTS team_invitations (
   FOREIGN KEY (invited_user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 11. VENUES (SPATIAL)
+-- 11. VENUES (INDEXED WGS-84 COORDINATES)
 CREATE TABLE IF NOT EXISTS venues (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   venue_name VARCHAR(150) NOT NULL,
-  location_coordinates POINT NOT NULL SRID 4326,
+  latitude DECIMAL(10, 7) NOT NULL DEFAULT 0.0000000,
+  longitude DECIMAL(10, 7) NOT NULL DEFAULT 0.0000000,
   address_line VARCHAR(255) NOT NULL,
   city VARCHAR(100) NOT NULL,
   district VARCHAR(100) NULL,
@@ -154,7 +155,7 @@ CREATE TABLE IF NOT EXISTS venues (
   hourly_base_rate DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  SPATIAL INDEX sp_idx_venue_coordinates (location_coordinates)
+  INDEX idx_venues_active_coords (is_active, latitude, longitude)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 12. VENUE FACILITIES
