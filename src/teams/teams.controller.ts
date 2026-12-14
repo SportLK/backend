@@ -1,4 +1,4 @@
-﻿import {
+import {
   Controller,
   Get,
   Post,
@@ -76,6 +76,26 @@ export class TeamsController {
   @Get('challenges/open')
   getOpenChallenges() {
     return this.teamsService.getOpenChallenges();
+  }
+
+  @Get('invitations/mine')
+  @UseGuards(JwtAuthGuard)
+  getMyInvitations(@CurrentUser() user: AuthUser) {
+    return this.teamsService.getMyInvitations(user.id);
+  }
+
+  @Post('invitations/:invitationId/accept')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  acceptMyInvitation(@Param('invitationId') invitationId: string, @CurrentUser() user: AuthUser) {
+    return this.teamsService.acceptMyInvitation(invitationId, user.id);
+  }
+
+  @Post('invitations/:invitationId/decline')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  declineMyInvitation(@Param('invitationId') invitationId: string, @CurrentUser() user: AuthUser) {
+    return this.teamsService.declineMyInvitation(invitationId, user.id);
   }
 
   @Post('seed')
