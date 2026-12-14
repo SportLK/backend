@@ -39,18 +39,18 @@ export class AdminTournamentsController {
     return this.tournamentsService.findAll(query);
   }
 
+  @Patch(':id/suspend')
+  suspendTournament(@Param('id') id: string) {
+    return this.tournamentsService.suspendTournament(id);
+  }
+
   @Patch(':id/status')
   updateTournamentStatus(
     @Param('id') id: string,
-    @CurrentUser() admin: AuthUser,
+    @CurrentUser() _admin: AuthUser,
     @Body('status') status: TournamentStatus,
   ) {
-    return this.tournamentsService.updateTournament(
-      id,
-      admin.id,
-      { tournamentStatus: status },
-      true,
-    );
+    return this.tournamentsService.suspendTournament(id, status);
   }
 
   @Delete(':id')

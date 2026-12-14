@@ -1,13 +1,15 @@
-﻿import {
+import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ForbiddenException,
   Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Match, MatchStatus } from '../database/entities/match.entity';
 import { MatchScore } from '../database/entities/match-score.entity';
+import { Tournament } from '../database/entities/tournament.entity';
 import { CreateMatchDto } from './dto/create-match.dto';
 import { UpdateMatchStatusDto } from './dto/update-match-status.dto';
 import { UpdateScoreDto } from './dto/update-score.dto';
@@ -22,24 +24,37 @@ export class MatchesService {
     private readonly matchRepository: Repository<Match>,
     @InjectRepository(MatchScore)
     private readonly scoreRepository: Repository<MatchScore>,
+    @InjectRepository(Tournament)
+    private readonly tournamentRepository: Repository<Tournament>,
   ) {}
 
   /**
    * Schedule a new match and initialize its scorecard
    */
-  async create(createMatchDto: CreateMatchDto): Promise<Match> {
+  async create(createMatchDto: CreateMatchDto, userId?: string): Promise<Match> {
     const { tournamentId, homeTeamId, awayTeamId, venueId, scheduledStartTime, sportType } = createMatchDto;
 
     if (homeTeamId === awayTeamId) {
       throw new BadRequestException('Home team and Away team cannot be the same team');
     }
 
+    let tournament: Tournament | null = null;
+    if (tournamentId) {
+      tournament = await this.tournamentRepository.findOne({ where: { id: tournamentId } });
+      if (!tournament) {
+        throw new NotFoundException(`Tournament with ID ${tournamentId} not found`);
+      }
+      if (userId && String(tournament.organizerId) !== String(userId)) {
+        throw new ForbiddenException('Only the tournament organizer can schedule matches for this tournament');
+      }
+    }
+
     const match = this.matchRepository.create({
       tournamentId: tournamentId || null,
       homeTeamId,
       awayTeamId,
-      venueId: venueId || null,
-      sportType: sportType ?? null,
+      venueId: venueId || tournament?.venueId || null,
+      sportType: sportType ?? tournament?.sportType ?? null,
       scheduledStartTime: new Date(scheduledStartTime),
       matchStatus: MatchStatus.SCHEDULED,
     });
@@ -144,8 +159,12 @@ export class MatchesService {
   /**
    * Update match status (e.g. SCHEDULED -> LIVE -> COMPLETED)
    */
-  async updateStatus(id: string, updateDto: UpdateMatchStatusDto): Promise<Match> {
+  async updateStatus(id: string, updateDto: UpdateMatchStatusDto, userId?: string): Promise<Match> {
     const match = await this.findOne(id);
+
+    if (userId && match.tournament && String(match.tournament.organizerId) !== String(userId)) {
+      throw new ForbiddenException('Only the tournament organizer can change match status');
+    }
 
     match.matchStatus = updateDto.matchStatus;
 
@@ -167,12 +186,16 @@ export class MatchesService {
       updateDto.awayTeamScoreDisplay ||
       updateDto.detailedScorecardJson
     ) {
-      await this.updateScore(id, {
-        homeTeamScoreDisplay: updateDto.homeTeamScoreDisplay,
-        awayTeamScoreDisplay: updateDto.awayTeamScoreDisplay,
-        detailedScorecardJson: updateDto.detailedScorecardJson,
-        lastUpdatedByUserId: updateDto.lastUpdatedByUserId,
-      });
+      await this.updateScore(
+        id,
+        {
+          homeTeamScoreDisplay: updateDto.homeTeamScoreDisplay,
+          awayTeamScoreDisplay: updateDto.awayTeamScoreDisplay,
+          detailedScorecardJson: updateDto.detailedScorecardJson,
+          lastUpdatedByUserId: userId ?? updateDto.lastUpdatedByUserId,
+        },
+        userId,
+      );
     }
 
     return this.findOne(id);
@@ -181,7 +204,13 @@ export class MatchesService {
   /**
    * Update live match score and scorecard JSON
    */
-  async updateScore(matchId: string, scoreDto: UpdateScoreDto): Promise<MatchScore> {
+  async updateScore(matchId: string, scoreDto: UpdateScoreDto, userId?: string): Promise<MatchScore> {
+    const match = await this.findOne(matchId);
+
+    if (userId && match.tournament && String(match.tournament.organizerId) !== String(userId)) {
+      throw new ForbiddenException('Only the tournament organizer can update live scores');
+    }
+
     let score = await this.scoreRepository.findOne({ where: { matchId } });
 
     if (!score) {
@@ -200,8 +229,9 @@ export class MatchesService {
       score.detailedScorecardJson = scoreDto.detailedScorecardJson;
     }
 
-    if (scoreDto.lastUpdatedByUserId !== undefined) {
-      score.lastUpdatedByUserId = scoreDto.lastUpdatedByUserId;
+    const updatedBy = userId ?? scoreDto.lastUpdatedByUserId;
+    if (updatedBy !== undefined) {
+      score.lastUpdatedByUserId = updatedBy;
     }
 
     return this.scoreRepository.save(score);
@@ -210,8 +240,11 @@ export class MatchesService {
   /**
    * Cancel or delete a match
    */
-  async remove(id: string): Promise<{ message: string }> {
+  async remove(id: string, userId?: string, isAdmin = false): Promise<{ message: string }> {
     const match = await this.findOne(id);
+    if (!isAdmin && userId && match.tournament && String(match.tournament.organizerId) !== String(userId)) {
+      throw new ForbiddenException('Only the tournament organizer or an admin can delete this match');
+    }
     await this.matchRepository.remove(match);
     return { message: `Match ${id} deleted successfully` };
   }

@@ -157,8 +157,21 @@ export class TournamentsService {
       throw new NotFoundException(`Tournament with ID ${id} not found`);
     }
 
-    if (!isAdmin && tournament.organizerId !== userId) {
-      throw new ForbiddenException('Only the organizer or an admin can update this tournament');
+    const isOwner = String(tournament.organizerId) === String(userId);
+    if (!isOwner && !isAdmin) {
+      throw new ForbiddenException('Only the tournament organizer can update this tournament');
+    }
+
+    // Admins who do not own the tournament may only suspend (CANCELLED) the event.
+    // All lifecycle status transitions (start/ONGOING, close registration, complete) belong to the organizer.
+    if (!isOwner && isAdmin) {
+      if (dto.tournamentStatus !== TournamentStatus.CANCELLED) {
+        throw new ForbiddenException(
+          'Admins can only suspend an event. Only the tournament organizer can change tournament status.',
+        );
+      }
+      tournament.tournamentStatus = TournamentStatus.CANCELLED;
+      return this.tournamentRepo.save(tournament);
     }
 
     if (dto.venueId && dto.venueId !== tournament.venueId) {
@@ -169,6 +182,22 @@ export class TournamentsService {
     }
 
     Object.assign(tournament, dto);
+    return this.tournamentRepo.save(tournament);
+  }
+
+  async suspendTournament(id: string, requestedStatus?: TournamentStatus) {
+    if (requestedStatus !== undefined && requestedStatus !== TournamentStatus.CANCELLED) {
+      throw new ForbiddenException(
+        'Admins can only suspend an event. Only the tournament organizer can change tournament status.',
+      );
+    }
+
+    const tournament = await this.tournamentRepo.findOne({ where: { id } });
+    if (!tournament) {
+      throw new NotFoundException(`Tournament with ID ${id} not found`);
+    }
+
+    tournament.tournamentStatus = TournamentStatus.CANCELLED;
     return this.tournamentRepo.save(tournament);
   }
 

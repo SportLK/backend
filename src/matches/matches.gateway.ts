@@ -1,4 +1,4 @@
-﻿import {
+import {
   WebSocketGateway,
   WebSocketServer,
   SubscribeMessage,
@@ -81,68 +81,29 @@ export class MatchesGateway
   }
 
   /**
-   * Tournament Organizer updates live points / score in real-time
-   * Event: 'updateScore' | Payload: { matchId: string, scoreDto: UpdateScoreDto }
+   * Unauthenticated socket score mutations are blocked; organizers must use PUT /matches/:id/score
    */
   @SubscribeMessage('updateScore')
   async handleUpdateScore(
     @ConnectedSocket() client: Socket,
-    @MessageBody() data: { matchId: string; score: UpdateScoreDto },
+    @MessageBody() _data: { matchId: string; score: UpdateScoreDto },
   ) {
-    try {
-      // 1. Persist updated score in MySQL via MatchesService
-      const updatedScore = await this.matchesService.updateScore(
-        data.matchId,
-        data.score,
-      );
-
-      // 2. Broadcast scoreUpdated to ALL connected clients subscribed to this match room
-      const roomName = `match_${data.matchId}`;
-      this.server.to(roomName).emit('scoreUpdated', {
-        matchId: data.matchId,
-        score: updatedScore,
-        timestamp: new Date().toISOString(),
-      });
-
-      this.logger.log(`Broadcasting score update for match ${data.matchId}`);
-
-      return { status: 'SUCCESS', score: updatedScore };
-    } catch (error) {
-      this.logger.error(`Failed to update score for match ${data.matchId}: ${error.message}`);
-      client.emit('error', { message: error.message });
-      return { status: 'ERROR', message: error.message };
-    }
+    const message = 'Only authenticated tournament organizers may update scores via PUT /matches/:id/score';
+    client.emit('error', { message });
+    return { status: 'ERROR', message };
   }
 
   /**
-   * Tournament Organizer changes match status (e.g. LIVE -> COMPLETED)
-   * Event: 'updateMatchStatus' | Payload: { matchId: string, updateDto: UpdateMatchStatusDto }
+   * Unauthenticated socket status mutations are blocked; organizers must use PATCH /matches/:id/status
    */
   @SubscribeMessage('updateMatchStatus')
   async handleUpdateMatchStatus(
     @ConnectedSocket() client: Socket,
-    @MessageBody() data: { matchId: string; statusDto: UpdateMatchStatusDto },
+    @MessageBody() _data: { matchId: string; statusDto: UpdateMatchStatusDto },
   ) {
-    try {
-      const updatedMatch = await this.matchesService.updateStatus(
-        data.matchId,
-        data.statusDto,
-      );
-
-      const roomName = `match_${data.matchId}`;
-      this.server.to(roomName).emit('matchStatusChanged', {
-        matchId: data.matchId,
-        match: updatedMatch,
-        timestamp: new Date().toISOString(),
-      });
-
-      this.logger.log(`Broadcasting status change for match ${data.matchId}: ${updatedMatch.matchStatus}`);
-
-      return { status: 'SUCCESS', match: updatedMatch };
-    } catch (error) {
-      client.emit('error', { message: error.message });
-      return { status: 'ERROR', message: error.message };
-    }
+    const message = 'Only authenticated tournament organizers may update match status via PATCH /matches/:id/status';
+    client.emit('error', { message });
+    return { status: 'ERROR', message };
   }
 
   /**

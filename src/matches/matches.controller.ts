@@ -1,4 +1,4 @@
-﻿import {
+import {
   Controller,
   Get,
   Post,
@@ -13,6 +13,8 @@
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { CurrentUser } from '../common/current-user.decorator';
+import { AuthUser } from '../common/auth.types';
 import { RolesGuard } from '../common/roles.guard';
 import { Roles } from '../common/roles.decorator';
 import { MatchesService } from './matches.service';
@@ -35,10 +37,10 @@ export class MatchesController {
    */
   @Post()
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('admin')
+  @Roles('organizer')
   @HttpCode(HttpStatus.CREATED)
-  create(@Body() createMatchDto: CreateMatchDto) {
-    return this.matchesService.create(createMatchDto);
+  create(@CurrentUser() user: AuthUser, @Body() createMatchDto: CreateMatchDto) {
+    return this.matchesService.create(createMatchDto, user.id);
   }
 
   /**
@@ -74,12 +76,13 @@ export class MatchesController {
    */
   @Patch(':id/status')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('admin')
+  @Roles('organizer')
   async updateStatus(
     @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
     @Body() updateDto: UpdateMatchStatusDto,
   ) {
-    const updatedMatch = await this.matchesService.updateStatus(id, updateDto);
+    const updatedMatch = await this.matchesService.updateStatus(id, updateDto, user.id);
     // Broadcast status change via WebSocket
     this.matchesGateway.broadcastStatusUpdate(id, updatedMatch);
     return updatedMatch;
@@ -91,12 +94,13 @@ export class MatchesController {
    */
   @Put(':id/score')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('admin')
+  @Roles('organizer')
   async updateScore(
     @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
     @Body() scoreDto: UpdateScoreDto,
   ) {
-    const updatedScore = await this.matchesService.updateScore(id, scoreDto);
+    const updatedScore = await this.matchesService.updateScore(id, scoreDto, user.id);
     // Broadcast score change via WebSocket to all spectators
     this.matchesGateway.broadcastScoreUpdate(id, updatedScore);
     return updatedScore;
@@ -108,8 +112,9 @@ export class MatchesController {
    */
   @Delete(':id')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('admin')
-  remove(@Param('id') id: string) {
-    return this.matchesService.remove(id);
+  @Roles('organizer', 'admin')
+  remove(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+    const isAdmin = user.roles.includes('admin');
+    return this.matchesService.remove(id, user.id, isAdmin);
   }
 }
