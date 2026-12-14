@@ -1,7 +1,15 @@
-﻿import { IsNotEmpty, IsString } from 'class-validator';
+﻿import { IsEmail, IsOptional, IsString, ValidateIf } from 'class-validator';
 
 export class CreateInvitationDto {
-  @IsNotEmpty()
+  @ValidateIf((dto: CreateInvitationDto) => !dto.email)
   @IsString()
-  invitedUserId: string;
+  invitedUserId?: string;
+
+  @ValidateIf((dto: CreateInvitationDto) => !dto.invitedUserId)
+  @IsEmail({}, { message: 'Please enter a valid player email address' })
+  email?: string;
+
+  @IsOptional()
+  @IsString()
+  message?: string;
 }
