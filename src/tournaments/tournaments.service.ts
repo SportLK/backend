@@ -279,6 +279,16 @@ export class TournamentsService {
       );
     }
 
+    const receiptUrl = dto.receiptImageUrl?.trim() || null;
+    const paymentReference = dto.paymentReference?.trim() || null;
+    const entryFee = Number(tournament.registrationFee || 0);
+
+    if (entryFee > 0 && !receiptUrl) {
+      throw new BadRequestException(
+        `Entry fee is LKR ${entryFee.toLocaleString()}. Please upload your payment receipt before registering.`,
+      );
+    }
+
     const existingReg = await this.registrationRepo.findOne({
       where: { tournamentId, teamId: dto.teamId },
     });
@@ -287,11 +297,15 @@ export class TournamentsService {
       if (existingReg.registrationStatus === RegistrationStatus.DISQUALIFIED) {
         throw new BadRequestException('This team was disqualified from this tournament');
       }
-      if (existingReg.registrationStatus !== RegistrationStatus.CONFIRMED) {
-        existingReg.registrationStatus = RegistrationStatus.CONFIRMED;
-        await this.registrationRepo.save(existingReg);
+      if (receiptUrl) {
+        existingReg.receiptImageUrl = receiptUrl;
+        existingReg.paymentReference = paymentReference;
+        existingReg.receiptUploadedAt = new Date();
       }
-      return existingReg;
+      if (existingReg.registrationStatus !== RegistrationStatus.CONFIRMED && !receiptUrl && entryFee === 0) {
+        existingReg.registrationStatus = RegistrationStatus.CONFIRMED;
+      }
+      return this.registrationRepo.save(existingReg);
     }
 
     const confirmedCount = tournament.registrations?.filter(
@@ -302,11 +316,17 @@ export class TournamentsService {
       throw new BadRequestException('This tournament has already reached its maximum team capacity');
     }
 
+    const initialStatus = receiptUrl || entryFee > 0
+      ? RegistrationStatus.PAYMENT_PENDING
+      : RegistrationStatus.CONFIRMED;
+
     const reg = this.registrationRepo.create({
       tournamentId,
       teamId: dto.teamId,
-      // Tournament entry does not collect payment; registration is confirmed immediately.
-      registrationStatus: RegistrationStatus.CONFIRMED,
+      receiptImageUrl: receiptUrl,
+      paymentReference,
+      receiptUploadedAt: receiptUrl ? new Date() : null,
+      registrationStatus: initialStatus,
     });
 
     const savedReg = await this.registrationRepo.save(reg);
@@ -314,8 +334,10 @@ export class TournamentsService {
     // Notify the organizer about new registration
     await this.notifications.create(
       tournament.organizerId,
-      'New Team Registration',
-      `Team "${team.teamName}" has registered for your tournament "${tournament.tournamentName}".`,
+      receiptUrl ? 'New Team Registration & Receipt' : 'New Team Registration',
+      receiptUrl
+        ? `Team "${team.teamName}" registered for "${tournament.tournamentName}" with a payment receipt awaiting verification.`
+        : `Team "${team.teamName}" has registered for your tournament "${tournament.tournamentName}".`,
       'SYSTEM',
     ).catch(() => undefined);
 
