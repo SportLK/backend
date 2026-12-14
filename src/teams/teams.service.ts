@@ -31,6 +31,7 @@ import { RespondChallengeDto } from './dto/respond-challenge.dto';
 import { SuspendTeamDto } from './dto/suspend-team.dto';
 import { CreateTeamReportDto } from './dto/create-team-report.dto';
 import { ResolveTeamReportDto } from './dto/resolve-team-report.dto';
+import { NotificationsService } from '../notifications/notifications.service';
 
 @Injectable()
 export class TeamsService {
@@ -53,6 +54,7 @@ export class TeamsService {
     @InjectRepository(User)
     private readonly userRepository: Repository<User>,
 
+    private readonly notifications: NotificationsService,
     private readonly dataSource: DataSource,
   ) {}
 
@@ -127,6 +129,7 @@ export class TeamsService {
       .createQueryBuilder('team')
       .leftJoinAndSelect('team.manager', 'manager')
       .leftJoinAndSelect('team.members', 'members')
+      .leftJoinAndSelect('members.user', 'memberUser')
       .where('team.status = :status', { status: TeamStatus.ACTIVE });
 
     if (sportType) {
@@ -408,24 +411,40 @@ export class TeamsService {
   }
 
   async createInvitation(teamId: string, dto: CreateInvitationDto): Promise<TeamInvitation> {
-    await this.findTeamById(teamId);
+    const team = await this.findTeamById(teamId);
 
-    const user = await this.userRepository.findOne({ where: { id: dto.invitedUserId } });
+    const emailCandidate = dto.email?.trim().toLowerCase()
+      || (dto.invitedUserId?.includes('@') ? dto.invitedUserId.trim().toLowerCase() : '');
+
+    let user: User | null = null;
+    if (emailCandidate) {
+      user = await this.userRepository
+        .createQueryBuilder('user')
+        .where('LOWER(user.email) = :email', { email: emailCandidate })
+        .getOne();
+    } else if (dto.invitedUserId?.trim()) {
+      user = await this.userRepository.findOne({ where: { id: dto.invitedUserId.trim() } });
+    }
+
     if (!user) {
-      throw new NotFoundException(`User with ID ${dto.invitedUserId} not found`);
+      throw new NotFoundException(
+        emailCandidate
+          ? `No registered SportLK player found with email "${emailCandidate}"`
+          : `User with ID ${dto.invitedUserId} not found`,
+      );
     }
 
     const existingMember = await this.memberRepository.findOne({
-      where: { teamId, userId: dto.invitedUserId },
+      where: { teamId, userId: user.id },
     });
     if (existingMember) {
-      throw new ConflictException(`User is already a member of this squad`);
+      throw new ConflictException(`This player is already a joined member of your squad`);
     }
 
     const pendingInvite = await this.invitationRepository.findOne({
       where: {
         teamId,
-        invitedUserId: dto.invitedUserId,
+        invitedUserId: user.id,
         inviteType: InvitationType.MANAGER_TO_PLAYER,
         status: InvitationStatus.PENDING,
       },
@@ -437,12 +456,109 @@ export class TeamsService {
 
     const invitation = this.invitationRepository.create({
       teamId,
-      invitedUserId: dto.invitedUserId,
+      invitedUserId: user.id,
       inviteType: InvitationType.MANAGER_TO_PLAYER,
       status: InvitationStatus.PENDING,
     });
 
-    return this.invitationRepository.save(invitation);
+    const saved = await this.invitationRepository.save(invitation);
+    await this.notifications.create(
+      user.id,
+      'Team Invitation Received',
+      `You have been invited to join ${team.teamName}. Open Teams & Squads → Invites to accept.`,
+      'SYSTEM',
+    ).catch(() => undefined);
+
+    return this.invitationRepository.findOneOrFail({
+      where: { id: saved.id },
+      relations: ['invitedUser', 'team'],
+    });
+  }
+
+  async getMyInvitations(userId: string): Promise<TeamInvitation[]> {
+    return this.invitationRepository.find({
+      where: {
+        invitedUserId: userId,
+        inviteType: InvitationType.MANAGER_TO_PLAYER,
+        status: InvitationStatus.PENDING,
+      },
+      relations: ['team', 'team.manager', 'invitedUser'],
+      order: { createdAt: 'DESC' },
+    });
+  }
+
+  async acceptMyInvitation(
+    invitationId: string,
+    userId: string,
+  ): Promise<{ success: boolean; member: TeamMember; invitation: TeamInvitation }> {
+    const invitation = await this.invitationRepository.findOne({
+      where: {
+        id: invitationId,
+        invitedUserId: userId,
+        inviteType: InvitationType.MANAGER_TO_PLAYER,
+      },
+      relations: ['team', 'invitedUser'],
+    });
+
+    if (!invitation) {
+      throw new NotFoundException('Team invitation not found');
+    }
+
+    if (invitation.status !== InvitationStatus.PENDING) {
+      throw new BadRequestException(`Invitation has already been ${invitation.status.toLowerCase()}`);
+    }
+
+    let member = await this.memberRepository.findOne({
+      where: { teamId: invitation.teamId, userId },
+      relations: ['user'],
+    });
+    if (!member) {
+      member = await this.addTeamMember(invitation.teamId, {
+        userId,
+        memberRole: TeamMemberRole.SQUAD_PLAYER,
+      });
+    }
+
+    invitation.status = InvitationStatus.ACCEPTED;
+    const savedInvitation = await this.invitationRepository.save(invitation);
+
+    if (invitation.team?.managerId) {
+      const playerName = invitation.invitedUser?.displayName || invitation.invitedUser?.fullName || invitation.invitedUser?.email || 'A player';
+      await this.notifications.create(
+        invitation.team.managerId,
+        'Player Joined Your Squad',
+        `${playerName} accepted your invitation and joined ${invitation.team.teamName}. You can now assign their squad role and jersey number.`,
+        'SYSTEM',
+      ).catch(() => undefined);
+    }
+
+    return { success: true, member, invitation: savedInvitation };
+  }
+
+  async declineMyInvitation(
+    invitationId: string,
+    userId: string,
+  ): Promise<{ success: boolean; message: string }> {
+    const invitation = await this.invitationRepository.findOne({
+      where: {
+        id: invitationId,
+        invitedUserId: userId,
+        inviteType: InvitationType.MANAGER_TO_PLAYER,
+      },
+    });
+
+    if (!invitation) {
+      throw new NotFoundException('Team invitation not found');
+    }
+
+    if (invitation.status !== InvitationStatus.PENDING) {
+      throw new BadRequestException(`Invitation has already been ${invitation.status.toLowerCase()}`);
+    }
+
+    invitation.status = InvitationStatus.REJECTED;
+    await this.invitationRepository.save(invitation);
+
+    return { success: true, message: 'Invitation declined' };
   }
 
   async cancelInvitation(
