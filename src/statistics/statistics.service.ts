@@ -1,4 +1,4 @@
-﻿import { Injectable, NotFoundException, Logger } from '@nestjs/common';
+import { Injectable, NotFoundException, Logger } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { Match, MatchStatus } from '../database/entities/match.entity';
 import { Team } from '../database/entities/team.entity';
@@ -16,26 +16,77 @@ export class StatisticsService {
    * Get high-level platform overview metrics (Admin Dashboard - FR-30, UC-17)
    */
   async getOverview(): Promise<any> {
+    const safeScalar = async (sql: string, field = 'total'): Promise<number> => {
+      try {
+        const res = await this.dataSource.query(sql);
+        return Number(res?.[0]?.[field] || 0);
+      } catch {
+        return 0;
+      }
+    };
+
+    const safeRows = async (sql: string): Promise<any[]> => {
+      try {
+        return (await this.dataSource.query(sql)) || [];
+      } catch {
+        return [];
+      }
+    };
+
+    const calcDeltaPct = (curr: number, prev: number): number => {
+      if (curr === 0 && prev === 0) return 0;
+      if (prev === 0) return 100;
+      return Math.round(((curr - prev) / prev) * 1000) / 10;
+    };
+
     const [
       matchesCountResult,
       matchesByStatusResult,
       venuesCountResult,
       teamsCountResult,
       tournamentsCountResult,
+      activeTournamentsCount,
       usersCountResult,
+      pendingApplicationsCount,
+      openPlatformReports,
+      openTeamReports,
+      openTournamentReports,
+      usersThisMonth,
+      usersPrevMonth,
+      teamsThisMonth,
+      teamsPrevMonth,
+      tournamentsThisMonth,
+      tournamentsPrevMonth,
+      matchesThisMonth,
+      matchesPrevMonth,
+      dailyUserSignups,
+      dailyPostActivity,
+      dailyTeamActivity,
+      dailyMatchActivity,
     ] = await Promise.all([
-      this.dataSource.query('SELECT COUNT(*) as total FROM matches'),
-      this.dataSource.query(
-        'SELECT match_status as status, COUNT(*) as count FROM matches GROUP BY match_status',
-      ),
-      this.dataSource.query(
-        'SELECT COUNT(*) as total, SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) as active FROM venues',
-      ),
-      this.dataSource.query('SELECT COUNT(*) as total FROM teams WHERE status = "ACTIVE"'),
-      this.dataSource.query('SELECT COUNT(*) as total FROM tournaments'),
-      this.dataSource.query(
-        'SELECT COUNT(*) as total, SUM(CASE WHEN is_team_manager = 1 THEN 1 ELSE 0 END) as managers, SUM(CASE WHEN is_tournament_organizer = 1 THEN 1 ELSE 0 END) as organizers FROM users',
-      ),
+      safeRows('SELECT COUNT(*) as total FROM matches'),
+      safeRows('SELECT match_status as status, COUNT(*) as count FROM matches GROUP BY match_status'),
+      safeRows('SELECT COUNT(*) as total, SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) as active FROM venues'),
+      safeRows('SELECT COUNT(*) as total FROM teams WHERE status = "ACTIVE"'),
+      safeRows('SELECT COUNT(*) as total FROM tournaments'),
+      safeScalar("SELECT COUNT(*) as total FROM tournaments WHERE tournament_status IN ('OPEN_FOR_REGISTRATION', 'ONGOING')"),
+      safeRows('SELECT COUNT(*) as total, SUM(CASE WHEN is_team_manager = 1 THEN 1 ELSE 0 END) as managers, SUM(CASE WHEN is_tournament_organizer = 1 THEN 1 ELSE 0 END) as organizers FROM users'),
+      safeScalar("SELECT COUNT(*) as total FROM role_applications WHERE status = 'PENDING'"),
+      safeScalar("SELECT COUNT(*) as total FROM reports WHERE status IN ('open', 'reviewing')"),
+      safeScalar("SELECT COUNT(*) as total FROM team_reports WHERE status IN ('OPEN', 'IN_REVIEW')"),
+      safeScalar("SELECT COUNT(*) as total FROM tournament_reports WHERE status IN ('OPEN', 'IN_REVIEW')"),
+      safeScalar('SELECT COUNT(*) as total FROM users WHERE created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)'),
+      safeScalar('SELECT COUNT(*) as total FROM users WHERE created_at >= DATE_SUB(NOW(), INTERVAL 60 DAY) AND created_at < DATE_SUB(NOW(), INTERVAL 30 DAY)'),
+      safeScalar('SELECT COUNT(*) as total FROM teams WHERE created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)'),
+      safeScalar('SELECT COUNT(*) as total FROM teams WHERE created_at >= DATE_SUB(NOW(), INTERVAL 60 DAY) AND created_at < DATE_SUB(NOW(), INTERVAL 30 DAY)'),
+      safeScalar('SELECT COUNT(*) as total FROM tournaments WHERE created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)'),
+      safeScalar('SELECT COUNT(*) as total FROM tournaments WHERE created_at >= DATE_SUB(NOW(), INTERVAL 60 DAY) AND created_at < DATE_SUB(NOW(), INTERVAL 30 DAY)'),
+      safeScalar('SELECT COUNT(*) as total FROM matches WHERE created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)'),
+      safeScalar('SELECT COUNT(*) as total FROM matches WHERE created_at >= DATE_SUB(NOW(), INTERVAL 60 DAY) AND created_at < DATE_SUB(NOW(), INTERVAL 30 DAY)'),
+      safeRows('SELECT DATE(created_at) as d, COUNT(*) as cnt FROM users WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) GROUP BY DATE(created_at)'),
+      safeRows('SELECT DATE(created_at) as d, COUNT(*) as cnt FROM community_posts WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) GROUP BY DATE(created_at)'),
+      safeRows('SELECT DATE(created_at) as d, COUNT(*) as cnt FROM teams WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) GROUP BY DATE(created_at)'),
+      safeRows('SELECT DATE(created_at) as d, COUNT(*) as cnt FROM matches WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) GROUP BY DATE(created_at)'),
     ]);
 
     const statusBreakdown = (matchesByStatusResult || []).reduce((acc: any, row: any) => {
@@ -49,9 +100,46 @@ export class StatisticsService {
       POSTPONED: 0,
     });
 
+    const toDayMap = (rows: any[]) => {
+      const m = new Map<string, number>();
+      for (const r of rows) {
+        if (!r?.d) continue;
+        const iso = r.d instanceof Date ? r.d.toISOString().slice(0, 10) : String(r.d).slice(0, 10);
+        m.set(iso, Number(r.cnt || 0));
+      }
+      return m;
+    };
+
+    const userMap = toDayMap(dailyUserSignups);
+    const postMap = toDayMap(dailyPostActivity);
+    const teamMap = toDayMap(dailyTeamActivity);
+    const matchMap = toDayMap(dailyMatchActivity);
+
+    const dailyActivity: Array<{ date: string; day: string; players: number; teams: number }> = [];
+    const today = new Date();
+    for (let offset = 6; offset >= 0; offset -= 1) {
+      const dt = new Date(today);
+      dt.setHours(0, 0, 0, 0);
+      dt.setDate(today.getDate() - offset);
+      const iso = dt.toISOString().slice(0, 10);
+      const dayLabel = dt.toLocaleDateString('en-US', { weekday: 'short' });
+      dailyActivity.push({
+        date: iso,
+        day: dayLabel,
+        players: (userMap.get(iso) || 0) + (postMap.get(iso) || 0),
+        teams: (teamMap.get(iso) || 0) + (matchMap.get(iso) || 0),
+      });
+    }
+
+    const totalOpenReports = openPlatformReports + openTeamReports + openTournamentReports;
+    const totalMatches = Number(matchesCountResult[0]?.total || 0);
+    const activeTeams = Number(teamsCountResult[0]?.total || 0);
+    const totalTournaments = Number(tournamentsCountResult[0]?.total || 0);
+    const totalUsers = Number(usersCountResult[0]?.total || 0);
+
     return {
       matches: {
-        total: Number(matchesCountResult[0]?.total || 0),
+        total: totalMatches,
         byStatus: statusBreakdown,
       },
       venues: {
@@ -59,16 +147,29 @@ export class StatisticsService {
         active: Number(venuesCountResult[0]?.active || 0),
       },
       teams: {
-        activeTotal: Number(teamsCountResult[0]?.total || 0),
+        activeTotal: activeTeams,
       },
       tournaments: {
-        total: Number(tournamentsCountResult[0]?.total || 0),
+        total: totalTournaments,
+        active: activeTournamentsCount,
       },
       users: {
-        total: Number(usersCountResult[0]?.total || 0),
+        total: totalUsers,
         managers: Number(usersCountResult[0]?.managers || 0),
         organizers: Number(usersCountResult[0]?.organizers || 0),
       },
+      growth: {
+        usersPct: calcDeltaPct(usersThisMonth, usersPrevMonth),
+        teamsPct: calcDeltaPct(teamsThisMonth, teamsPrevMonth),
+        tournamentsPct: calcDeltaPct(tournamentsThisMonth, tournamentsPrevMonth),
+        matchesPct: calcDeltaPct(matchesThisMonth, matchesPrevMonth),
+      },
+      needsAttention: {
+        pendingApplications: pendingApplicationsCount,
+        openReports: totalOpenReports,
+        liveOrAwaitingMatches: Number(statusBreakdown.LIVE || 0) + Number(statusBreakdown.SCHEDULED || 0),
+      },
+      dailyActivity,
       generatedAt: new Date().toISOString(),
     };
   }
