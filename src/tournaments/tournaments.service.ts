@@ -21,6 +21,7 @@ import {
   TournamentReportStatus,
 } from '../database/entities/tournament-report.entity';
 import { Match, MatchStatus } from '../database/entities/match.entity';
+import { MatchScore } from '../database/entities/match-score.entity';
 import { Team } from '../database/entities/team.entity';
 import { Venue } from '../database/entities/venue.entity';
 import { User } from '../database/entities/user.entity';
@@ -174,6 +175,8 @@ export class TournamentsService {
       return this.tournamentRepo.save(tournament);
     }
 
+    const previousStatus = tournament.tournamentStatus;
+
     if (dto.venueId && dto.venueId !== tournament.venueId) {
       const venue = await this.venueRepo.findOne({ where: { id: dto.venueId } });
       if (!venue) {
@@ -181,8 +184,100 @@ export class TournamentsService {
       }
     }
 
+    // When organizer starts the tournament, ensure required teams are confirmed
+    // and auto-generate fixtures/bracket if none have been created yet.
+    const isStartingNow =
+      dto.tournamentStatus === TournamentStatus.ONGOING &&
+      previousStatus !== TournamentStatus.ONGOING;
+
+    let confirmedRegs: TournamentRegistration[] = [];
+    if (isStartingNow) {
+      confirmedRegs = await this.registrationRepo.find({
+        where: {
+          tournamentId: id,
+          registrationStatus: RegistrationStatus.CONFIRMED,
+        },
+        relations: ['team'],
+      });
+      const minRequired = Math.max(2, tournament.minParticipatingTeams || 2);
+      if (confirmedRegs.length < minRequired) {
+        throw new BadRequestException(
+          `Cannot start tournament yet: at least ${minRequired} confirmed teams are required (${confirmedRegs.length} confirmed).`,
+        );
+      }
+    }
+
     Object.assign(tournament, dto);
-    return this.tournamentRepo.save(tournament);
+    await this.tournamentRepo.save(tournament);
+
+    if (isStartingNow) {
+      const existingMatchesCount = await this.matchRepo.count({ where: { tournamentId: id } });
+      if (existingMatchesCount === 0) {
+        await this.generateBracket(id, userId, { seedRandomly: true }, false);
+      }
+
+      // Notify all confirmed team managers that the tournament has started
+      await Promise.all(
+        confirmedRegs
+          .filter((r) => r.team?.managerId)
+          .map((r) =>
+            this.notifications
+              .create(
+                r.team.managerId,
+                'Tournament Started!',
+                `"${tournament.tournamentName}" is now underway! Check fixtures for match times and live scoring.`,
+                'SYSTEM',
+              )
+              .catch(() => undefined),
+          ),
+      );
+    }
+
+    if (
+      dto.tournamentStatus === TournamentStatus.COMPLETED &&
+      previousStatus !== TournamentStatus.COMPLETED
+    ) {
+      const allConfirmed = await this.registrationRepo.find({
+        where: {
+          tournamentId: id,
+          registrationStatus: RegistrationStatus.CONFIRMED,
+        },
+        relations: ['team'],
+      });
+      await Promise.all(
+        allConfirmed
+          .filter((r) => r.team?.managerId)
+          .map((r) =>
+            this.notifications
+              .create(
+                r.team.managerId,
+                'Tournament Concluded',
+                `"${tournament.tournamentName}" has finished! View completed match results and standings in SportLK.`,
+                'SYSTEM',
+              )
+              .catch(() => undefined),
+          ),
+      );
+    }
+
+    return this.findOne(id);
+  }
+
+  private async initializeMatchScore(manager: any, matchId: string) {
+    const scoreRepo = manager.getRepository(MatchScore);
+    const existing = await scoreRepo.findOne({ where: { matchId } });
+    if (existing) return existing;
+    const score = scoreRepo.create({
+      matchId,
+      homeTeamScoreDisplay: '0',
+      awayTeamScoreDisplay: '0',
+      detailedScorecardJson: {
+        events: [],
+        timeline: [],
+        currentStatus: 'Scheduled fixture',
+      },
+    });
+    return scoreRepo.save(score);
   }
 
   async suspendTournament(id: string, requestedStatus?: TournamentStatus) {
@@ -551,6 +646,7 @@ export class TournamentsService {
           matchStatus: MatchStatus.SCHEDULED,
         });
         const savedMatch = await matchRepo.save(match);
+        await this.initializeMatchScore(manager, savedMatch.id);
         round1[i].matchId = savedMatch.id;
       } else if (team1 && !team2) {
         // BYE: team1 advances automatically!
@@ -621,6 +717,7 @@ export class TournamentsService {
           matchStatus: MatchStatus.SCHEDULED,
         });
         const savedMatch = await matchRepo.save(match);
+        await this.initializeMatchScore(manager, savedMatch.id);
 
         const bracket = bracketRepo.create({
           tournamentId: tournament.id,
@@ -738,6 +835,7 @@ export class TournamentsService {
           if (nextBracket.team1Id && nextBracket.team2Id && !nextBracket.matchId) {
             const match = manager.create(Match, {
               tournamentId: tournament.id,
+              sportType: tournament.sportType,
               homeTeamId: nextBracket.team1Id,
               awayTeamId: nextBracket.team2Id,
               venueId: tournament.venueId,
@@ -745,6 +843,7 @@ export class TournamentsService {
               matchStatus: MatchStatus.SCHEDULED,
             });
             const savedMatch = await manager.save(Match, match);
+            await this.initializeMatchScore(manager, savedMatch.id);
             nextBracket.matchId = savedMatch.id;
           }
 

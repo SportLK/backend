@@ -111,8 +111,7 @@ export class MatchesGateway
    */
   broadcastScoreUpdate(matchId: string, scoreData: any) {
     if (this.server) {
-      const roomName = `match_${matchId}`;
-      this.server.to(roomName).emit('scoreUpdated', {
+      this.server.emit('scoreUpdated', {
         matchId,
         score: scoreData,
         timestamp: new Date().toISOString(),
@@ -125,8 +124,7 @@ export class MatchesGateway
    */
   broadcastStatusUpdate(matchId: string, matchData: any) {
     if (this.server) {
-      const roomName = `match_${matchId}`;
-      this.server.to(roomName).emit('matchStatusChanged', {
+      this.server.emit('matchStatusChanged', {
         matchId,
         match: matchData,
         timestamp: new Date().toISOString(),

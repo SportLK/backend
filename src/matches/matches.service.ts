@@ -10,6 +10,7 @@ import { Repository } from 'typeorm';
 import { Match, MatchStatus } from '../database/entities/match.entity';
 import { MatchScore } from '../database/entities/match-score.entity';
 import { Tournament } from '../database/entities/tournament.entity';
+import { TournamentBracket } from '../database/entities/tournament-bracket.entity';
 import { CreateMatchDto } from './dto/create-match.dto';
 import { UpdateMatchStatusDto } from './dto/update-match-status.dto';
 import { UpdateScoreDto } from './dto/update-score.dto';
@@ -26,6 +27,8 @@ export class MatchesService {
     private readonly scoreRepository: Repository<MatchScore>,
     @InjectRepository(Tournament)
     private readonly tournamentRepository: Repository<Tournament>,
+    @InjectRepository(TournamentBracket)
+    private readonly bracketRepository: Repository<TournamentBracket>,
   ) {}
 
   /**
@@ -180,6 +183,11 @@ export class MatchesService {
 
     await this.matchRepository.save(match);
 
+    // Sync bracket node & advance winner to next round when match is completed with a winner
+    if (updateDto.matchStatus === MatchStatus.COMPLETED && updateDto.winnerTeamId) {
+      await this.syncBracketWinner(match, updateDto.winnerTeamId);
+    }
+
     // Update score display if included
     if (
       updateDto.homeTeamScoreDisplay ||
@@ -199,6 +207,64 @@ export class MatchesService {
     }
 
     return this.findOne(id);
+  }
+
+  /**
+   * Keep knockout bracket tree synced when a match result is finalized or updated.
+   */
+  private async syncBracketWinner(match: Match, winnerTeamId: string): Promise<void> {
+    const bracket = await this.bracketRepository.findOne({ where: { matchId: match.id } });
+    if (!bracket) return;
+
+    bracket.winnerId = winnerTeamId;
+    await this.bracketRepository.save(bracket);
+
+    if (!bracket.nextBracketId) return;
+
+    const nextBracket = await this.bracketRepository.findOne({
+      where: { id: bracket.nextBracketId },
+    });
+    if (!nextBracket) return;
+
+    if (bracket.matchSequenceInRound % 2 === 1) {
+      nextBracket.team1Id = winnerTeamId;
+    } else {
+      nextBracket.team2Id = winnerTeamId;
+    }
+
+    if (nextBracket.team1Id && nextBracket.team2Id && !nextBracket.matchId) {
+      const nextMatch = this.matchRepository.create({
+        tournamentId: match.tournamentId,
+        sportType: match.sportType,
+        homeTeamId: nextBracket.team1Id,
+        awayTeamId: nextBracket.team2Id,
+        venueId: match.venueId,
+        scheduledStartTime: new Date(Date.now() + 24 * 3600000),
+        matchStatus: MatchStatus.SCHEDULED,
+      });
+      const savedNext = await this.matchRepository.save(nextMatch);
+      const initialScore = this.scoreRepository.create({
+        matchId: savedNext.id,
+        homeTeamScoreDisplay: '0',
+        awayTeamScoreDisplay: '0',
+        detailedScorecardJson: { events: [], timeline: [], currentStatus: 'Scheduled next round' },
+      });
+      await this.scoreRepository.save(initialScore);
+      nextBracket.matchId = savedNext.id;
+    } else if (nextBracket.matchId) {
+      // If result was edited and next match hasn't completed yet, update its team slot cleanly
+      const nextMatch = await this.matchRepository.findOne({ where: { id: nextBracket.matchId } });
+      if (nextMatch && nextMatch.matchStatus === MatchStatus.SCHEDULED) {
+        if (bracket.matchSequenceInRound % 2 === 1) {
+          nextMatch.homeTeamId = winnerTeamId;
+        } else {
+          nextMatch.awayTeamId = winnerTeamId;
+        }
+        await this.matchRepository.save(nextMatch);
+      }
+    }
+
+    await this.bracketRepository.save(nextBracket);
   }
 
   /**

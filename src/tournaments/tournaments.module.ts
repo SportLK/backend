@@ -5,6 +5,7 @@ import { TournamentRegistration } from '../database/entities/tournament-registra
 import { TournamentBracket } from '../database/entities/tournament-bracket.entity';
 import { TournamentReport } from '../database/entities/tournament-report.entity';
 import { Match } from '../database/entities/match.entity';
+import { MatchScore } from '../database/entities/match-score.entity';
 import { Team } from '../database/entities/team.entity';
 import { Venue } from '../database/entities/venue.entity';
 import { User } from '../database/entities/user.entity';
@@ -21,6 +22,7 @@ import { AdminTournamentsController } from './admin-tournaments.controller';
       TournamentBracket,
       TournamentReport,
       Match,
+      MatchScore,
       Team,
       Venue,
       User,
