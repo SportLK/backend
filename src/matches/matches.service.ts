@@ -11,6 +11,7 @@ import { Match, MatchStatus } from '../database/entities/match.entity';
 import { MatchScore } from '../database/entities/match-score.entity';
 import { Tournament } from '../database/entities/tournament.entity';
 import { TournamentBracket } from '../database/entities/tournament-bracket.entity';
+import { NotificationsService } from '../notifications/notifications.service';
 import { CreateMatchDto } from './dto/create-match.dto';
 import { UpdateMatchStatusDto } from './dto/update-match-status.dto';
 import { UpdateScoreDto } from './dto/update-score.dto';
@@ -29,6 +30,7 @@ export class MatchesService {
     private readonly tournamentRepository: Repository<Tournament>,
     @InjectRepository(TournamentBracket)
     private readonly bracketRepository: Repository<TournamentBracket>,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /**
@@ -301,6 +303,63 @@ export class MatchesService {
     }
 
     return this.scoreRepository.save(score);
+  }
+
+  async verifyMatchResult(
+    matchId: string,
+    userId: string,
+    action: 'CONFIRMED' | 'DISPUTED',
+    notes?: string,
+  ): Promise<Match> {
+    const match = await this.findOne(matchId);
+
+    const managesHome =
+      match.homeTeam && String(match.homeTeam.managerId) === String(userId);
+    const managesAway =
+      match.awayTeam && String(match.awayTeam.managerId) === String(userId);
+
+    if (!managesHome && !managesAway) {
+      throw new ForbiddenException(
+        'Only a manager of a participating team can verify or dispute this match result',
+      );
+    }
+
+    let score = await this.scoreRepository.findOne({ where: { matchId } });
+    if (!score) {
+      score = this.scoreRepository.create({
+        matchId,
+        homeTeamScoreDisplay: '0',
+        awayTeamScoreDisplay: '0',
+      });
+    }
+
+    score.detailedScorecardJson = {
+      ...(score.detailedScorecardJson || {}),
+      teamVerificationStatus: action,
+      verificationNotes: notes?.trim() || undefined,
+      verifiedByUserId: userId,
+      verifiedByTeamId: managesHome ? match.homeTeamId : match.awayTeamId,
+      verifiedAt: new Date().toISOString(),
+    };
+    await this.scoreRepository.save(score);
+
+    if (match.tournament?.organizerId) {
+      const teamLabel = managesHome
+        ? match.homeTeam.teamName
+        : match.awayTeam.teamName;
+      await this.notifications
+        .create(
+          match.tournament.organizerId,
+          action === 'CONFIRMED'
+            ? 'Match Result Confirmed by Team Manager'
+            : 'Match Result Disputed by Team Manager',
+          `${teamLabel} ${action === 'CONFIRMED' ? 'confirmed' : 'disputed'} the result for ${match.homeTeam?.teamName || 'Home'} vs ${match.awayTeam?.teamName || 'Away'}${notes?.trim() ? ` — Note: ${notes.trim()}` : ''}.`,
+          'SCORE_UPDATE',
+        )
+        .catch(() => undefined);
+    }
+
+    return this.findOne(matchId);
   }
 
   /**

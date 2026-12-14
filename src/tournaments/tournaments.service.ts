@@ -439,6 +439,17 @@ export class TournamentsService {
     return savedReg;
   }
 
+  async getManagerRegistrations(managerId: string) {
+    return this.registrationRepo
+      .createQueryBuilder('reg')
+      .innerJoinAndSelect('reg.team', 'team')
+      .leftJoinAndSelect('reg.tournament', 'tournament')
+      .leftJoinAndSelect('tournament.venue', 'venue')
+      .where('team.managerId = :managerId', { managerId })
+      .orderBy('reg.registeredAt', 'DESC')
+      .getMany();
+  }
+
   async listRegistrations(tournamentId: string) {
     return this.registrationRepo.find({
       where: { tournamentId },

@@ -19,8 +19,6 @@ import { AddTeamMemberDto } from './dto/add-team-member.dto';
 import { UpdateMemberRoleDto } from './dto/update-member-role.dto';
 import { CreateInvitationDto } from './dto/create-invitation.dto';
 import { CreateJoinRequestDto } from './dto/create-join-request.dto';
-import { CreateChallengeDto } from './dto/create-challenge.dto';
-import { RespondChallengeDto } from './dto/respond-challenge.dto';
 import { SportType } from '../database/entities/user-sports-interest.entity';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../common/roles.guard';
@@ -71,11 +69,6 @@ export class TeamsController {
   @Get('manager/:managerId')
   findTeamsByManager(@Param('managerId') managerId: string) {
     return this.teamsService.findTeamsByManager(managerId);
-  }
-
-  @Get('challenges/open')
-  getOpenChallenges() {
-    return this.teamsService.getOpenChallenges();
   }
 
   @Get('invitations/mine')
@@ -230,48 +223,5 @@ export class TeamsController {
   async cancelInvitation(@Param('id') teamId: string, @Param('invitationId') invitationId: string, @CurrentUser() user: AuthUser) {
     await this.teamsService.assertTeamManager(teamId, user.id);
     return this.teamsService.cancelInvitation(teamId, invitationId);
-  }
-
-  // =========================================================================
-  // 5. TEAM CHALLENGES & RESPONSES
-  // =========================================================================
-
-  @Post(':id/challenges')
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('team_manager')
-  @HttpCode(HttpStatus.CREATED)
-  async createChallenge(@Param('id') challengerTeamId: string, @CurrentUser() user: AuthUser, @Body() dto: CreateChallengeDto) {
-    await this.teamsService.assertTeamManager(challengerTeamId, user.id);
-    return this.teamsService.createChallenge(challengerTeamId, dto);
-  }
-
-  @Get(':id/challenges/received')
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('team_manager')
-  async getReceivedChallenges(@Param('id') teamId: string, @CurrentUser() user: AuthUser) {
-    await this.teamsService.assertTeamManager(teamId, user.id);
-    return this.teamsService.getReceivedChallenges(teamId);
-  }
-
-  @Get(':id/challenges/sent')
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('team_manager')
-  async getSentChallenges(@Param('id') teamId: string, @CurrentUser() user: AuthUser) {
-    await this.teamsService.assertTeamManager(teamId, user.id);
-    return this.teamsService.getSentChallenges(teamId);
-  }
-
-  @Post(':id/challenges/:challengeId/respond')
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('team_manager')
-  @HttpCode(HttpStatus.OK)
-  async respondToChallenge(
-    @Param('id') teamId: string,
-    @Param('challengeId') challengeId: string,
-    @CurrentUser() user: AuthUser,
-    @Body() dto: RespondChallengeDto,
-  ) {
-    await this.teamsService.assertTeamManager(teamId, user.id);
-    return this.teamsService.respondToChallenge(teamId, challengeId, dto);
   }
 }

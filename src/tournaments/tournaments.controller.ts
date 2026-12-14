@@ -55,6 +55,13 @@ export class TournamentsController {
     return this.tournamentsService.getOrganizerWorkspace(user.id);
   }
 
+  @Get('registrations/mine')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('team_manager')
+  getMyTeamRegistrations(@CurrentUser() user: AuthUser) {
+    return this.tournamentsService.getManagerRegistrations(user.id);
+  }
+
   @Post('seed-demo')
   @HttpCode(HttpStatus.OK)
   seedDemoData() {

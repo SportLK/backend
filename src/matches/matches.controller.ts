@@ -107,6 +107,33 @@ export class MatchesController {
   }
 
   /**
+   * POST /api/v1/matches/:id/verify-result
+   * Participating Team Manager confirms or disputes a completed match result
+   */
+  @Post(':id/verify-result')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('team_manager')
+  @HttpCode(HttpStatus.OK)
+  async verifyMatchResult(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
+    @Body() body: { action: 'CONFIRMED' | 'DISPUTED'; notes?: string },
+  ) {
+    const action = body?.action === 'DISPUTED' ? 'DISPUTED' : 'CONFIRMED';
+    const updatedMatch = await this.matchesService.verifyMatchResult(
+      id,
+      user.id,
+      action,
+      body?.notes,
+    );
+    if (updatedMatch.score) {
+      this.matchesGateway.broadcastScoreUpdate(id, updatedMatch.score);
+    }
+    this.matchesGateway.broadcastStatusUpdate(id, updatedMatch);
+    return updatedMatch;
+  }
+
+  /**
    * DELETE /api/v1/matches/:id
    * Delete or cancel a match
    */

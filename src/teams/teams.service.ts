@@ -14,7 +14,6 @@ import {
   InvitationType,
   InvitationStatus,
 } from '../database/entities/team-invitation.entity';
-import { TeamChallenge, ChallengeStatus } from '../database/entities/team-challenge.entity';
 import { TeamReport, TeamReportReason, TeamReportStatus } from '../database/entities/team-report.entity';
 import { User, BaseRole, ActiveWorkspace } from '../database/entities/user.entity';
 import { SportType } from '../database/entities/user-sports-interest.entity';
@@ -26,8 +25,6 @@ import { AddTeamMemberDto } from './dto/add-team-member.dto';
 import { UpdateMemberRoleDto } from './dto/update-member-role.dto';
 import { CreateInvitationDto } from './dto/create-invitation.dto';
 import { CreateJoinRequestDto } from './dto/create-join-request.dto';
-import { CreateChallengeDto } from './dto/create-challenge.dto';
-import { RespondChallengeDto } from './dto/respond-challenge.dto';
 import { SuspendTeamDto } from './dto/suspend-team.dto';
 import { CreateTeamReportDto } from './dto/create-team-report.dto';
 import { ResolveTeamReportDto } from './dto/resolve-team-report.dto';
@@ -44,9 +41,6 @@ export class TeamsService {
 
     @InjectRepository(TeamInvitation)
     private readonly invitationRepository: Repository<TeamInvitation>,
-
-    @InjectRepository(TeamChallenge)
-    private readonly challengeRepository: Repository<TeamChallenge>,
 
     @InjectRepository(TeamReport)
     private readonly reportRepository: Repository<TeamReport>,
@@ -582,82 +576,7 @@ export class TeamsService {
   }
 
   // =========================================================================
-  // 5. TEAM CHALLENGES & RESPONSES
-  // =========================================================================
-
-  async createChallenge(challengerTeamId: string, dto: CreateChallengeDto): Promise<TeamChallenge> {
-    if (challengerTeamId === dto.challengedTeamId) {
-      throw new BadRequestException('A team cannot challenge itself');
-    }
-
-    const challenger = await this.findTeamById(challengerTeamId);
-    const challenged = await this.findTeamById(dto.challengedTeamId);
-
-    const challenge = this.challengeRepository.create({
-      challengerTeamId,
-      challengedTeamId: dto.challengedTeamId,
-      sportType: dto.sportType,
-      proposedMatchDate: new Date(dto.proposedMatchDate),
-      venueId: dto.venueId,
-      status: ChallengeStatus.PENDING,
-    });
-
-    return this.challengeRepository.save(challenge);
-  }
-
-  async getReceivedChallenges(teamId: string): Promise<TeamChallenge[]> {
-    await this.findTeamById(teamId);
-
-    return this.challengeRepository.find({
-      where: { challengedTeamId: teamId },
-      relations: ['challengerTeam', 'challengerTeam.manager'],
-      order: { createdAt: 'DESC' },
-    });
-  }
-
-  async getSentChallenges(teamId: string): Promise<TeamChallenge[]> {
-    await this.findTeamById(teamId);
-
-    return this.challengeRepository.find({
-      where: { challengerTeamId: teamId },
-      relations: ['challengedTeam', 'challengedTeam.manager'],
-      order: { createdAt: 'DESC' },
-    });
-  }
-
-  async getOpenChallenges(): Promise<TeamChallenge[]> {
-    return this.challengeRepository.find({
-      where: { status: ChallengeStatus.PENDING },
-      relations: ['challengerTeam'],
-      order: { createdAt: 'DESC' },
-      take: 20,
-    });
-  }
-
-  async respondToChallenge(
-    teamId: string,
-    challengeId: string,
-    dto: RespondChallengeDto,
-  ): Promise<TeamChallenge> {
-    const challenge = await this.challengeRepository.findOne({
-      where: { id: challengeId, challengedTeamId: teamId },
-      relations: ['challengerTeam', 'challengedTeam'],
-    });
-
-    if (!challenge) {
-      throw new NotFoundException(`Challenge not found for this team`);
-    }
-
-    if (challenge.status !== ChallengeStatus.PENDING) {
-      throw new BadRequestException(`Challenge has already been ${challenge.status.toLowerCase()}`);
-    }
-
-    challenge.status = dto.status;
-    return this.challengeRepository.save(challenge);
-  }
-
-  // =========================================================================
-  // 6. ADMIN WORKFLOWS (MEMBER 2 ADMIN DASHBOARD)
+  // 5. ADMIN WORKFLOWS (MEMBER 2 ADMIN DASHBOARD)
   // =========================================================================
 
   private formatMember(m: TeamMember) {
@@ -1232,24 +1151,7 @@ export class TeamsService {
       );
     }
 
-    // 6. Add Challenges
-    const existingChallenge = await this.challengeRepository.findOne({
-      where: { challengerTeamId: team2.id, challengedTeamId: team1.id },
-    });
-
-    if (!existingChallenge) {
-      await this.challengeRepository.save(
-        this.challengeRepository.create({
-          challengerTeamId: team2.id,
-          challengedTeamId: team1.id,
-          sportType: SportType.FUTSAL,
-          proposedMatchDate: new Date('2026-10-25T17:00:00Z'),
-          status: ChallengeStatus.PENDING,
-        }),
-      );
-    }
-
-    // 7. Seed Team Reports matching Figma 09 / Reports
+    // 6. Seed Team Reports matching Figma 09 / Reports
     const reportsCount = await this.reportRepository.count();
     if (reportsCount === 0) {
       const demoReports = [

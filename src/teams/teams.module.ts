@@ -3,7 +3,6 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { Team } from '../database/entities/team.entity';
 import { TeamMember } from '../database/entities/team-member.entity';
 import { TeamInvitation } from '../database/entities/team-invitation.entity';
-import { TeamChallenge } from '../database/entities/team-challenge.entity';
 import { TeamReport } from '../database/entities/team-report.entity';
 import { User } from '../database/entities/user.entity';
 import { Match } from '../database/entities/match.entity';
@@ -20,7 +19,6 @@ import { AdminTeamsController } from './admin-teams.controller';
       Team,
       TeamMember,
       TeamInvitation,
-      TeamChallenge,
       TeamReport,
       User,
       Match,
