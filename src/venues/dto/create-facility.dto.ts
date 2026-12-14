@@ -1,9 +1,9 @@
-﻿import { IsEnum, IsInt, IsBoolean, IsOptional, Min } from 'class-validator';
+import { IsEnum, IsInt, IsBoolean, IsOptional, Min } from 'class-validator';
 import { SportType } from '../../database/entities/user-sports-interest.entity';
 
 export class CreateFacilityDto {
   @IsEnum(SportType, {
-    message: 'sportType must be one of CRICKET, FUTSAL, BADMINTON, BASKETBALL',
+    message: 'sportType must be one of CRICKET, FOOTBALL, FUTSAL, BADMINTON, BASKETBALL, VOLLEYBALL',
   })
   sportType: SportType;
 

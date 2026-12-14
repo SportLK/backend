@@ -77,7 +77,8 @@ export class TournamentsService {
       tournamentStatus: TournamentStatus.OPEN_FOR_REGISTRATION,
     });
 
-    return this.tournamentRepo.save(tournament);
+    const saved = await this.tournamentRepo.save(tournament);
+    return this.findOne(saved.id);
   }
 
   async findAll(query: QueryTournamentsDto) {
@@ -127,6 +128,7 @@ export class TournamentsService {
       relations: [
         'organizer',
         'venue',
+        'venue.facilities',
         'registrations',
         'registrations.team',
         'matches',
