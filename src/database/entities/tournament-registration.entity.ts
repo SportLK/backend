@@ -1,4 +1,4 @@
-﻿import {
+import {
   Entity,
   PrimaryGeneratedColumn,
   Column,
@@ -43,6 +43,15 @@ export class TournamentRegistration {
   @ManyToOne(() => Payment, { nullable: true })
   @JoinColumn({ name: 'payment_id' })
   payment: Payment;
+
+  @Column({ name: 'receipt_image_url', type: 'longtext', nullable: true })
+  receiptImageUrl: string | null;
+
+  @Column({ name: 'payment_reference', type: 'varchar', length: 120, nullable: true })
+  paymentReference: string | null;
+
+  @Column({ name: 'receipt_uploaded_at', type: 'datetime', nullable: true })
+  receiptUploadedAt: Date | null;
 
   @Column({
     name: 'registration_status',
