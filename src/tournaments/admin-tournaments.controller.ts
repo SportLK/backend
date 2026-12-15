@@ -1,5 +1,6 @@
 import {
   Controller,
+  ForbiddenException,
   Get,
   Patch,
   Delete,
@@ -48,9 +49,16 @@ export class AdminTournamentsController {
   updateTournamentStatus(
     @Param('id') id: string,
     @CurrentUser() _admin: AuthUser,
-    @Body('status') status: TournamentStatus,
+    @Body('status') status?: TournamentStatus,
+    @Body('tournamentStatus') tournamentStatus?: TournamentStatus,
   ) {
-    return this.tournamentsService.suspendTournament(id, status);
+    const requestedStatus = status ?? tournamentStatus;
+    if (!requestedStatus) {
+      throw new ForbiddenException(
+        'Admins can only suspend an event. Only the tournament organizer can change tournament status.',
+      );
+    }
+    return this.tournamentsService.suspendTournament(id, requestedStatus);
   }
 
   @Delete(':id')

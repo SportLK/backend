@@ -68,7 +68,7 @@ export function buildDatabaseConfig(): TypeOrmModuleOptions {
           database: process.env.DB_NAME ?? 'sportlk_db',
         }),
     charset: 'utf8mb4',
-    connectTimeout: Number(process.env.DB_CONNECT_TIMEOUT_MS ?? 15000),
+    connectTimeout: Number(process.env.DB_CONNECT_TIMEOUT_MS ?? 25000),
     entities: ALL_ENTITIES,
     autoLoadEntities: true,
     synchronize:
@@ -82,6 +82,8 @@ export function buildDatabaseConfig(): TypeOrmModuleOptions {
       keepAliveInitialDelay: 10000,
       waitForConnections: true,
       connectionLimit: Number(process.env.DB_POOL_SIZE ?? 10),
+      maxIdle: Number(process.env.DB_POOL_MAX_IDLE ?? (isTiDbCloud ? 2 : 5)),
+      idleTimeout: Number(process.env.DB_POOL_IDLE_TIMEOUT_MS ?? (isTiDbCloud ? 20000 : 60000)),
     },
   };
 }
