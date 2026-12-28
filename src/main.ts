@@ -16,8 +16,12 @@ async function bootstrap() {
   app.use(json({ limit: '5mb' }));
   app.use(urlencoded({ extended: true, limit: '5mb' }));
   app.setGlobalPrefix('api/v1');
+  const corsOrigins = process.env.CORS_ORIGIN
+    ?.split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
   app.enableCors({
-    origin: true,
+    origin: corsOrigins?.length ? corsOrigins : true,
     credentials: true,
   });
   app.useGlobalPipes(

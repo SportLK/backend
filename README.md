@@ -48,6 +48,10 @@ The API listens at [http://localhost:3000/api/v1](http://localhost:3000/api/v1).
 
 Development mode synchronizes the database schema from entities. Production disables automatic schema synchronization; use reviewed migrations for production changes. Set separate random values for `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` in deployed environments.
 
+### Password reset
+
+Password reset email is sent through Brevo's transactional email API. Set `BREVO_API_KEY`, a verified `EMAIL_FROM` sender, optional `EMAIL_FROM_NAME`, and `PASSWORD_RESET_URL` to a reset page reachable by the recipient. For local phone testing, use the computer's LAN address rather than `localhost` in the reset URL. Apply `src/database/scripts/migrate-auth-tokens.sql` to production databases before deploying; development schema sync creates the reset-token table automatically. Reset links expire after 30 minutes and can only be used once.
+
 ## 🔗 SportLK repositories
 
 - [Backend API](https://github.com/SportLK/backend)
