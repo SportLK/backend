@@ -29,6 +29,7 @@ import {
   CommunityMembership,
 } from '../../community/community.entity';
 import { Report } from '../../reports/report.entity';
+import { PasswordResetToken } from './password-reset-token.entity';
 
 export * from './user.entity';
 export * from './user-sports-interest.entity';
@@ -53,6 +54,7 @@ export * from './match.entity';
 export * from './match-score.entity';
 export * from './payment.entity';
 export * from './notification.entity';
+export * from './password-reset-token.entity';
 
 export const ALL_ENTITIES = [
   User,
@@ -84,4 +86,5 @@ export const ALL_ENTITIES = [
   CommunityLike,
   CommunityMembership,
   Report,
+  PasswordResetToken,
 ];
