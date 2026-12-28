@@ -16,6 +16,7 @@
     "node": ">=20"
   },
   "dependencies": {
+    "@aws-sdk/client-sesv2": "^3.1191.0",
     "@nestjs/common": "^11.0.0",
     "@nestjs/config": "^4.0.2",
     "@nestjs/core": "^11.0.0",
