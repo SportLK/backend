@@ -41,6 +41,7 @@ async function cleanSeedData() {
   await conn.query('TRUNCATE TABLE role_applications;');
   await conn.query('TRUNCATE TABLE reports;');
   await conn.query('TRUNCATE TABLE payments;');
+  await conn.query('TRUNCATE TABLE password_reset_tokens;');
   await conn.query('TRUNCATE TABLE user_sports_interests;');
   // Every admin account stays
   await conn.query("DELETE FROM users WHERE base_role <> 'ADMIN';");
