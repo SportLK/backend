@@ -12,7 +12,6 @@ import {
   HttpStatus,
   Post,
 } from '@nestjs/common';
-import { NotInProductionGuard } from '../common/production.guard';
 import { TournamentsService } from './tournaments.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../common/roles.guard';
@@ -83,13 +82,6 @@ export class AdminTournamentsController {
     @Body() dto: ResolveTournamentReportDto,
   ) {
     return this.tournamentsService.resolveReport(reportId, admin.id, dto);
-  }
-
-  @Post('seed-demo')
-  @UseGuards(NotInProductionGuard)
-  @HttpCode(HttpStatus.OK)
-  seedDemo() {
-    return this.tournamentsService.seedDemoData();
   }
 }
 

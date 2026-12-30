@@ -8,7 +8,7 @@ import { ThrottlerGuard } from '@nestjs/throttler';
 @Injectable()
 export class AuthThrottlerGuard extends ThrottlerGuard {
   protected async getTracker(req: Record<string, any>): Promise<string> {
-    const email = req.path?.endsWith('/login') ? String(req.body?.email ?? '').toLowerCase().slice(0, 150) : '';
+    const email = /\/(login|forgot-password)$/.test(req.path ?? '') ? String(req.body?.email ?? '').toLowerCase().slice(0, 150) : '';
     return `${req.ip}|${email}`;
   }
 

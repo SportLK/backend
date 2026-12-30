@@ -8,7 +8,8 @@
     "start:dev": "nest start --watch",
     "start:prod": "node dist/main",
     "db:check": "node src/database/scripts/test-connection.js",
-    "db:set-admin-password": "node src/database/scripts/set-admin-password.js",
+    "admin:create": "node src/database/scripts/admin-account.js create",
+    "admin:password": "node src/database/scripts/admin-account.js password",
     "db:init:tidb": "node src/database/scripts/init-tidb.js",
     "db:migrate:from-railway": "node src/database/scripts/migrate-railway-to-tidb.js",
     "db:clean-seed": "node src/database/scripts/clean-seed-data.js",
@@ -23,6 +24,7 @@
     "node": ">=20"
   },
   "dependencies": {
+    "@aws-sdk/client-sesv2": "^3.1191.0",
     "@nestjs/common": "^11.0.0",
     "@nestjs/config": "^4.0.2",
     "@nestjs/core": "^11.0.0",

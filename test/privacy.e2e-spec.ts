@@ -66,10 +66,11 @@ describe('public endpoints and access control', () => {
     expect(res.body[0].user.email).toBe(manager.email);
   });
 
-  it('keeps the demo seeders away from the public and from normal users', async () => {
-    expect((await t.api('post', '/tournaments/seed-demo')).status).toBe(401);
-    expect((await t.api('post', '/tournaments/seed-demo', organizer.token)).status).toBe(403);
-    expect((await t.api('post', '/teams/seed', manager.token)).status).toBe(403);
+  it('has no endpoint that creates demo data', async () => {
+    const admin = await t.admin();
+    for (const path of ['/tournaments/seed-demo', '/teams/seed', '/admin/teams/seed-demo', '/admin/tournaments/seed-demo']) {
+      expect((await t.api('post', path, admin.token)).status).toBe(404);
+    }
   });
 
   it.each([

@@ -11,7 +11,6 @@ import {
   HttpStatus,
   UseGuards,
 } from '@nestjs/common';
-import { NotInProductionGuard } from '../common/production.guard';
 import { TeamsService } from './teams.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../common/roles.guard';
@@ -82,13 +81,6 @@ export class AdminTeamsController {
   @Get('analytics')
   getTeamAnalytics() {
     return this.teamsService.getTeamAnalytics();
-  }
-
-  @Post('seed-demo')
-  @UseGuards(NotInProductionGuard)
-  @HttpCode(HttpStatus.OK)
-  seedDemoData() {
-    return this.teamsService.seedDemoData();
   }
 
   // =========================================================================

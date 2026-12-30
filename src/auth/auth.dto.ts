@@ -18,3 +18,12 @@ export class LoginDto {
 export class RefreshDto {
   @IsString() refreshToken: string;
 }
+
+export class ForgotPasswordDto {
+  @IsEmail() @MaxLength(150) email: string;
+}
+
+export class ResetPasswordDto {
+  @IsString() @MaxLength(200) token: string;
+  @IsString() @MinLength(8) @MaxLength(72) password: string;
+}

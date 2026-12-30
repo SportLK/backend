@@ -3,6 +3,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { User } from '../users/user.entity';
+import { PasswordResetToken } from '../database/entities/password-reset-token.entity';
 import { UsersModule } from '../users/users.module';
 import { jwtSecrets } from '../config/jwt-secrets';
 import { AuthController } from './auth.controller';
@@ -13,7 +14,7 @@ import { JwtAuthGuard, OptionalJwtAuthGuard } from './jwt-auth.guard';
 @Module({
   imports: [
     UsersModule,
-    TypeOrmModule.forFeature([User]),
+    TypeOrmModule.forFeature([User, PasswordResetToken]),
     JwtModule.registerAsync({
       useFactory: () => ({ secret: jwtSecrets().access, signOptions: { expiresIn: '15m' } }),
     }),

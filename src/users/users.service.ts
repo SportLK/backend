@@ -1,30 +1,12 @@
-import { ForbiddenException, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { hash } from 'bcryptjs';
 import { Repository } from 'typeorm';
-import { User, BaseRole, ActiveWorkspace, AccountStatus } from './user.entity';
+import { User, BaseRole, ActiveWorkspace } from './user.entity';
 import { UpdateProfileDto } from './user.dto';
 
 @Injectable()
-export class UsersService implements OnModuleInit {
+export class UsersService {
   constructor(@InjectRepository(User) private readonly users: Repository<User>) {}
-
-  async onModuleInit() {
-    const email = process.env.ADMIN_EMAIL?.toLowerCase();
-    const password = process.env.ADMIN_PASSWORD;
-    if (!email || !password || await this.findByEmail(email)) return;
-    await this.users.save(this.users.create({
-      email,
-      passwordHash: await hash(password, 12),
-      fullName: process.env.ADMIN_NAME ?? 'SportLK Admin',
-      baseRole: BaseRole.ADMIN,
-      activeWorkspace: ActiveWorkspace.ADMIN,
-      accountStatus: AccountStatus.ACTIVE,
-      bio: null,
-      city: null,
-      sports: [],
-    }));
-  }
 
   findById(id: string) {
     return this.users.findOne({ where: { id } });

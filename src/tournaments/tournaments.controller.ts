@@ -12,7 +12,6 @@ import {
   HttpStatus,
 } from '@nestjs/common';
 import { MatchesGateway } from '../matches/matches.gateway';
-import { NotInProductionGuard } from '../common/production.guard';
 import { TournamentsService } from './tournaments.service';
 import { JwtAuthGuard, OptionalJwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
@@ -65,14 +64,6 @@ export class TournamentsController {
   @Roles('team_manager')
   getMyTeamRegistrations(@CurrentUser() user: AuthUser) {
     return this.tournamentsService.getManagerRegistrations(user.id);
-  }
-
-  @Post('seed-demo')
-  @UseGuards(JwtAuthGuard, RolesGuard, NotInProductionGuard)
-  @Roles('admin')
-  @HttpCode(HttpStatus.OK)
-  seedDemoData() {
-    return this.tournamentsService.seedDemoData();
   }
 
   @Get(':id')

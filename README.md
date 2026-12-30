@@ -33,6 +33,7 @@ SportLK brings players, teams, event organizers, and spectators together to disc
 npm ci
 cp .env.example .env      # then fill in the database and the two JWT secrets
 npm run db:init:tidb      # creates missing tables, columns and indexes; never drops anything
+npm run admin:create      # asks for the first admin's email, name and password
 npm run start:dev
 ```
 
@@ -48,7 +49,8 @@ The API listens at [http://localhost:3000/api/v1](http://localhost:3000/api/v1).
 | `npm run typecheck` | Check types |
 | `npm test` | Run all tests (see below) |
 | `npm run db:check` | Test the database connection |
-| `npm run db:set-admin-password` | Give the existing admin (`ADMIN_EMAIL`) the password in `ADMIN_PASSWORD` |
+| `npm run admin:create` | Create an admin account (asks for the details) |
+| `npm run admin:password` | Give an admin a new password and end their session |
 | `npm run db:init:tidb` | Add missing tables, columns and indexes |
 
 `db:clean-seed` deletes almost everything in a database. It refuses to run in production and needs `-- --confirm-delete=<database name>`.
@@ -62,6 +64,26 @@ npm run test:db:up
 npm test
 npm run test:db:down
 ```
+
+## 🔑 Accounts
+
+### Admins
+
+Nobody can register as an admin. Create one from a computer whose `.env` points at the right database:
+
+```bash
+npm run admin:create
+```
+
+The command names the database it is connected to, then asks for the email, name and password. The password needs at least 12 characters, is not shown while typing and is stored only as a bcrypt hash. It refuses an email that is already in use. Once an admin exists, it also asks an existing admin to sign in before adding another. `npm run admin:password` replaces a forgotten or leaked password.
+
+`ADMIN_EMAIL` and `ADMIN_PASSWORD` are no longer read. Remove them from `.env` and from the server's settings.
+
+### Password reset
+
+The app requests a reset link and the admin site's `/reset-password` page accepts it. Links expire after 30 minutes and work once; using one ends the open session. The email goes out through Brevo (`BREVO_API_KEY`) or Amazon SES (`EMAIL_PROVIDER=ses`), from a verified `EMAIL_FROM` address. Set `PASSWORD_RESET_URL` to the reset page. For testing on a phone, use the computer's LAN address instead of `localhost`.
+
+The answer is the same whether or not an account exists, so delivery problems appear only in the server log.
 
 ## 🗄️ Database changes
 
