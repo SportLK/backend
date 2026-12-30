@@ -83,4 +83,10 @@ export class Team {
 
   @OneToMany(() => TeamReport, (report) => report.team)
   reports: TeamReport[];
+
+  /** Internal moderation notes stay out of match, tournament and team listings. */
+  toJSON() {
+    const { suspensionNotes: _notes, suspendedBy: _by, ...visible } = this;
+    return visible;
+  }
 }

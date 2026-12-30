@@ -6,7 +6,8 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { randomUUID } from 'node:crypto';
+import { DataSource, EntityManager, Repository } from 'typeorm';
 import { Team, TeamStatus } from '../database/entities/team.entity';
 import { TeamMember, TeamMemberRole } from '../database/entities/team-member.entity';
 import {
@@ -28,6 +29,7 @@ import { CreateJoinRequestDto } from './dto/create-join-request.dto';
 import { SuspendTeamDto } from './dto/suspend-team.dto';
 import { CreateTeamReportDto } from './dto/create-team-report.dto';
 import { ResolveTeamReportDto } from './dto/resolve-team-report.dto';
+import { AuthUser } from '../common/auth.types';
 import { NotificationsService } from '../notifications/notifications.service';
 
 @Injectable()
@@ -56,6 +58,24 @@ export class TeamsService {
   // 1. TEAMS MANAGEMENT
   // =========================================================================
 
+  /** Squad contact details are for that team's manager and admins; everyone else sees names. */
+  private present(team: Team, viewer?: AuthUser): any {
+    const full = Boolean(viewer && (viewer.roles.includes('admin') || String(team.managerId) === String(viewer.id)));
+    return {
+      ...(full ? team : team.toJSON()),
+      ...(team.manager ? { manager: full ? team.manager.toPrivateJSON() : team.manager } : {}),
+      ...(team.members ? { members: team.members.map((m) => this.presentMember(m, full)), playersCount: team.members.length } : {}),
+    };
+  }
+
+  private presentMember(member: TeamMember, full: boolean): any {
+    return member.user && full ? { ...member, user: member.user.toPrivateJSON() } : member;
+  }
+
+  private presentInvitation(invitation: TeamInvitation): any {
+    return { ...invitation, invitedUser: invitation.invitedUser?.toPrivateJSON() };
+  }
+
   async createTeam(dto: CreateTeamDto): Promise<Team> {
     const manager = await this.userRepository.findOne({ where: { id: dto.managerId } });
     if (!manager) {
@@ -77,22 +97,18 @@ export class TeamsService {
       status: TeamStatus.ACTIVE,
     });
 
-    const savedTeam = await this.teamRepository.save(team);
-
-    // Auto-add manager as Captain in the roster
-    const captainMember = this.memberRepository.create({
-      teamId: savedTeam.id,
-      userId: manager.id,
-      memberRole: TeamMemberRole.CAPTAIN,
-      jerseyNumber: 1,
+    // One transaction, so a failure cannot leave a team without its captain.
+    const savedTeam = await this.dataSource.transaction(async (tx) => {
+      const saved = await tx.save(Team, team);
+      await tx.save(TeamMember, tx.create(TeamMember, {
+        teamId: saved.id,
+        userId: manager.id,
+        memberRole: TeamMemberRole.CAPTAIN,
+        jerseyNumber: 1,
+      }));
+      if (!manager.isTeamManager) await tx.update(User, manager.id, { isTeamManager: true });
+      return saved;
     });
-    await this.memberRepository.save(captainMember);
-
-    // Ensure manager has isTeamManager flag set
-    if (!manager.isTeamManager) {
-      manager.isTeamManager = true;
-      await this.userRepository.save(manager);
-    }
 
     return this.findTeamById(savedTeam.id);
   }
@@ -100,22 +116,24 @@ export class TeamsService {
   async assertTeamManager(teamId: string, userId: string): Promise<void> {
     const team = await this.teamRepository.findOne({ where: { id: teamId } });
     if (!team) throw new NotFoundException(`Team with ID ${teamId} not found`);
-    if (team.managerId !== userId) {
+    if (String(team.managerId) !== String(userId)) {
       throw new ForbiddenException('Only this team’s manager can manage its roster and requests');
     }
   }
 
-  async searchRegisteredPlayers(search: string): Promise<Array<Pick<User, 'id' | 'fullName' | 'email' | 'city'>>> {
+  async searchRegisteredPlayers(search: string) {
     const term = search.trim();
     if (term.length < 2) return [];
 
-    return this.userRepository.createQueryBuilder('user')
+    const players = await this.userRepository.createQueryBuilder('user')
       .select(['user.id', 'user.fullName', 'user.email', 'user.city'])
       .where('user.accountStatus = :status', { status: 'ACTIVE' })
       .andWhere('(user.fullName LIKE :term OR user.email LIKE :term)', { term: `%${term}%` })
       .orderBy('user.fullName', 'ASC')
       .take(20)
       .getMany();
+    // Contact emails are included on purpose: only managers and admins can search, to send invitations.
+    return players.map(({ id, fullName, email, city }) => ({ id, fullName, displayName: fullName, email, city }));
   }
 
   async findAllTeams(sportType?: SportType, city?: string, search?: string): Promise<any[]> {
@@ -140,26 +158,20 @@ export class TeamsService {
 
     const teams = await query.getMany();
 
-    return teams.map((t) => ({
-      ...t,
-      playersCount: t.members ? t.members.length : 0,
-    }));
+    return teams.map((t) => this.present(t));
   }
 
-  async findTeamsByManager(managerId: string): Promise<any[]> {
+  async findTeamsByManager(managerId: string, viewer?: AuthUser): Promise<any[]> {
     const teams = await this.teamRepository.find({
       where: { managerId },
       relations: ['members', 'members.user'],
       order: { createdAt: 'DESC' },
     });
 
-    return teams.map((t) => ({
-      ...t,
-      playersCount: t.members ? t.members.length : 0,
-    }));
+    return teams.map((t) => this.present(t, viewer));
   }
 
-  async findTeamById(id: string): Promise<any> {
+  async findTeamById(id: string, viewer?: AuthUser): Promise<any> {
     const team = await this.teamRepository.findOne({
       where: { id },
       relations: ['manager', 'members', 'members.user'],
@@ -169,10 +181,7 @@ export class TeamsService {
       throw new NotFoundException(`Team with ID ${id} not found`);
     }
 
-    return {
-      ...team,
-      playersCount: team.members ? team.members.length : 0,
-    };
+    return this.present(team, viewer);
   }
 
   async updateTeam(id: string, dto: UpdateTeamDto): Promise<Team> {
@@ -192,7 +201,12 @@ export class TeamsService {
     if (dto.teamBio !== undefined) team.teamBio = dto.teamBio;
     if (dto.primaryLocationCity !== undefined) team.primaryLocationCity = dto.primaryLocationCity;
     if (dto.logoUrl !== undefined) team.logoUrl = dto.logoUrl;
-    if (dto.status !== undefined) team.status = dto.status;
+    if (dto.status !== undefined && dto.status !== team.status) {
+      if (team.status === TeamStatus.SUSPENDED) {
+        throw new ForbiddenException('This team was suspended by an admin. Only an admin can reactivate it');
+      }
+      team.status = dto.status;
+    }
 
     await this.teamRepository.save(team);
     return this.findTeamById(id);
@@ -202,17 +216,19 @@ export class TeamsService {
   // 2. SQUAD & ROSTER MANAGEMENT
   // =========================================================================
 
-  async getTeamMembers(teamId: string): Promise<TeamMember[]> {
-    await this.findTeamById(teamId);
+  async getTeamMembers(teamId: string, viewer?: AuthUser): Promise<any[]> {
+    const team = await this.findTeamById(teamId);
+    const full = Boolean(viewer && (viewer.roles.includes('admin') || String(team.managerId) === String(viewer.id)));
 
-    return this.memberRepository.find({
+    const members = await this.memberRepository.find({
       where: { teamId },
       relations: ['user'],
       order: { joinedAt: 'ASC' },
     });
+    return members.map((member) => this.presentMember(member, full));
   }
 
-  async addTeamMember(teamId: string, dto: AddTeamMemberDto): Promise<TeamMember> {
+  async addTeamMember(teamId: string, dto: AddTeamMemberDto): Promise<any> {
     await this.findTeamById(teamId);
 
     const user = await this.userRepository.findOne({ where: { id: dto.userId } });
@@ -236,17 +252,17 @@ export class TeamsService {
     });
 
     const saved = await this.memberRepository.save(member);
-    return this.memberRepository.findOneOrFail({
-      where: { id: saved.id },
-      relations: ['user'],
-    });
+    return this.presentMember(
+      await this.memberRepository.findOneOrFail({ where: { id: saved.id }, relations: ['user'] }),
+      true,
+    );
   }
 
   async updateMemberRole(
     teamId: string,
     memberId: string,
     dto: UpdateMemberRoleDto,
-  ): Promise<TeamMember> {
+  ): Promise<any> {
     const member = await this.memberRepository.findOne({
       where: { id: memberId, teamId },
       relations: ['user'],
@@ -259,7 +275,7 @@ export class TeamsService {
     if (dto.memberRole !== undefined) member.memberRole = dto.memberRole;
     if (dto.jerseyNumber !== undefined) member.jerseyNumber = dto.jerseyNumber;
 
-    return this.memberRepository.save(member);
+    return this.presentMember(await this.memberRepository.save(member), true);
   }
 
   async removeTeamMember(teamId: string, memberId: string): Promise<{ success: boolean; message: string }> {
@@ -279,10 +295,10 @@ export class TeamsService {
   // 3. JOIN REQUESTS (Player -> Team)
   // =========================================================================
 
-  async getJoinRequests(teamId: string): Promise<TeamInvitation[]> {
+  async getJoinRequests(teamId: string): Promise<any[]> {
     await this.findTeamById(teamId);
 
-    return this.invitationRepository.find({
+    const requests = await this.invitationRepository.find({
       where: {
         teamId,
         inviteType: InvitationType.PLAYER_REQUEST_TO_JOIN,
@@ -291,10 +307,11 @@ export class TeamsService {
       relations: ['invitedUser'],
       order: { createdAt: 'DESC' },
     });
+    return requests.map((request) => this.presentInvitation(request));
   }
 
   async createJoinRequest(teamId: string, dto: CreateJoinRequestDto): Promise<TeamInvitation> {
-    await this.findTeamById(teamId);
+    const team = await this.findTeamById(teamId);
 
     const user = await this.userRepository.findOne({ where: { id: dto.userId } });
     if (!user) {
@@ -328,13 +345,20 @@ export class TeamsService {
       status: InvitationStatus.PENDING,
     });
 
-    return this.invitationRepository.save(request);
+    const saved = await this.invitationRepository.save(request);
+    await this.notifications.create(
+      team.managerId,
+      'New Join Request',
+      `${user.fullName} asked to join ${team.teamName}. Open Teams & Squads to accept or decline.`,
+      'SYSTEM',
+    ).catch(() => undefined);
+    return saved;
   }
 
   async acceptJoinRequest(
     teamId: string,
     requestId: string,
-  ): Promise<{ success: boolean; member: TeamMember }> {
+  ): Promise<{ success: boolean; member: any }> {
     const request = await this.invitationRepository.findOne({
       where: {
         id: requestId,
@@ -352,15 +376,7 @@ export class TeamsService {
       throw new BadRequestException(`Join request has already been ${request.status.toLowerCase()}`);
     }
 
-    // Add to squad roster
-    const newMember = await this.addTeamMember(teamId, {
-      userId: request.invitedUserId,
-      memberRole: TeamMemberRole.SQUAD_PLAYER,
-    });
-
-    // Mark invitation accepted
-    request.status = InvitationStatus.ACCEPTED;
-    await this.invitationRepository.save(request);
+    const newMember = await this.joinSquad(request);
 
     return { success: true, member: newMember };
   }
@@ -381,6 +397,10 @@ export class TeamsService {
       throw new NotFoundException(`Join request not found`);
     }
 
+    if (request.status !== InvitationStatus.PENDING) {
+      throw new BadRequestException(`Join request has already been ${request.status.toLowerCase()}`);
+    }
+
     request.status = InvitationStatus.REJECTED;
     await this.invitationRepository.save(request);
 
@@ -391,10 +411,10 @@ export class TeamsService {
   // 4. INVITATIONS (Manager -> Player)
   // =========================================================================
 
-  async getTeamInvitations(teamId: string): Promise<TeamInvitation[]> {
+  async getTeamInvitations(teamId: string): Promise<any[]> {
     await this.findTeamById(teamId);
 
-    return this.invitationRepository.find({
+    const invitations = await this.invitationRepository.find({
       where: {
         teamId,
         inviteType: InvitationType.MANAGER_TO_PLAYER,
@@ -402,9 +422,10 @@ export class TeamsService {
       relations: ['invitedUser'],
       order: { createdAt: 'DESC' },
     });
+    return invitations.map((invitation) => this.presentInvitation(invitation));
   }
 
-  async createInvitation(teamId: string, dto: CreateInvitationDto): Promise<TeamInvitation> {
+  async createInvitation(teamId: string, dto: CreateInvitationDto): Promise<any> {
     const team = await this.findTeamById(teamId);
 
     const emailCandidate = dto.email?.trim().toLowerCase()
@@ -463,10 +484,10 @@ export class TeamsService {
       'SYSTEM',
     ).catch(() => undefined);
 
-    return this.invitationRepository.findOneOrFail({
+    return this.presentInvitation(await this.invitationRepository.findOneOrFail({
       where: { id: saved.id },
       relations: ['invitedUser', 'team'],
-    });
+    }));
   }
 
   async getMyInvitations(userId: string): Promise<TeamInvitation[]> {
@@ -484,7 +505,7 @@ export class TeamsService {
   async acceptMyInvitation(
     invitationId: string,
     userId: string,
-  ): Promise<{ success: boolean; member: TeamMember; invitation: TeamInvitation }> {
+  ): Promise<{ success: boolean; member: any; invitation: TeamInvitation }> {
     const invitation = await this.invitationRepository.findOne({
       where: {
         id: invitationId,
@@ -502,22 +523,10 @@ export class TeamsService {
       throw new BadRequestException(`Invitation has already been ${invitation.status.toLowerCase()}`);
     }
 
-    let member = await this.memberRepository.findOne({
-      where: { teamId: invitation.teamId, userId },
-      relations: ['user'],
-    });
-    if (!member) {
-      member = await this.addTeamMember(invitation.teamId, {
-        userId,
-        memberRole: TeamMemberRole.SQUAD_PLAYER,
-      });
-    }
-
-    invitation.status = InvitationStatus.ACCEPTED;
-    const savedInvitation = await this.invitationRepository.save(invitation);
+    const member = await this.joinSquad(invitation);
 
     if (invitation.team?.managerId) {
-      const playerName = invitation.invitedUser?.displayName || invitation.invitedUser?.fullName || invitation.invitedUser?.email || 'A player';
+      const playerName = invitation.invitedUser?.displayName || invitation.invitedUser?.fullName || 'A player';
       await this.notifications.create(
         invitation.team.managerId,
         'Player Joined Your Squad',
@@ -526,7 +535,25 @@ export class TeamsService {
       ).catch(() => undefined);
     }
 
-    return { success: true, member, invitation: savedInvitation };
+    return { success: true, member, invitation };
+  }
+
+  /**
+   * Adds the player and closes the invitation or request together. A player who already joined
+   * another way still has the request closed, instead of it staying pending for ever.
+   */
+  private async joinSquad(invitation: TeamInvitation): Promise<any> {
+    const { teamId, invitedUserId: userId } = invitation;
+    const member = await this.dataSource.transaction(async (tx: EntityManager) => {
+      const existing = await tx.findOne(TeamMember, { where: { teamId, userId } });
+      if (!existing) {
+        await tx.save(TeamMember, tx.create(TeamMember, { teamId, userId, memberRole: TeamMemberRole.SQUAD_PLAYER }));
+      }
+      invitation.status = InvitationStatus.ACCEPTED;
+      await tx.update(TeamInvitation, invitation.id, { status: InvitationStatus.ACCEPTED });
+      return tx.findOneOrFail(TeamMember, { where: { teamId, userId }, relations: ['user'] });
+    });
+    return this.presentMember(member, true);
   }
 
   async declineMyInvitation(
@@ -571,6 +598,10 @@ export class TeamsService {
       throw new NotFoundException(`Invitation not found`);
     }
 
+    if (invite.status !== InvitationStatus.PENDING) {
+      throw new BadRequestException(`Invitation has already been ${invite.status.toLowerCase()}`);
+    }
+
     await this.invitationRepository.remove(invite);
     return { success: true, message: 'Invitation cancelled' };
   }
@@ -594,11 +625,11 @@ export class TeamsService {
       fullName: m.user?.fullName || `Player ${m.userId}`,
       role: roleMap[m.memberRole] || 'Squad Player',
       jerseyNumber: m.jerseyNumber,
-      email: m.user?.email || `player${m.userId}@sportlk.com`,
-      phoneNumber: m.user?.phoneNumber || '+94 77 000 0000',
+      email: m.user?.email || '',
+      phoneNumber: m.user?.phoneNumber || '',
       joinedDate: m.joinedAt
         ? new Date(m.joinedAt).toLocaleDateString('en-US', { month: 'short', year: 'numeric' })
-        : 'Oct 2026',
+        : '',
       status: 'Active',
     };
   }
@@ -666,18 +697,18 @@ export class TeamsService {
             month: 'short',
             year: 'numeric',
           })
-        : '2026',
+        : '',
       manager: {
         id: team.manager?.id || team.managerId,
         name: team.manager?.fullName || 'Manager',
         email: team.manager?.email || '',
-        phone: team.manager?.phoneNumber || '+94 77 123 4567',
+        phone: team.manager?.phoneNumber || '',
         joinedDate: team.manager?.createdAt
           ? new Date(team.manager.createdAt).toLocaleDateString('en-US', {
               month: 'short',
               year: 'numeric',
             })
-          : 'Jan 2026',
+          : '',
       },
       suspensionDetails:
         team.status === TeamStatus.SUSPENDED
@@ -688,7 +719,7 @@ export class TeamsService {
                     month: 'short',
                     year: 'numeric',
                   })
-                : 'Recently',
+                : '',
               suspendedBy: team.suspendedBy || 'SportLK Admin',
               reason: team.suspensionReason || 'Violation of code of conduct',
               duration: team.suspensionDuration || '30 Days',
@@ -739,18 +770,18 @@ export class TeamsService {
             month: 'short',
             year: 'numeric',
           })
-        : '2026',
+        : '',
       manager: {
         id: team.manager?.id || team.managerId,
         name: team.manager?.fullName || 'Manager',
         email: team.manager?.email || '',
-        phone: team.manager?.phoneNumber || '+94 77 123 4567',
+        phone: team.manager?.phoneNumber || '',
         joinedDate: team.manager?.createdAt
           ? new Date(team.manager.createdAt).toLocaleDateString('en-US', {
               month: 'short',
               year: 'numeric',
             })
-          : 'Jan 2026',
+          : '',
       },
       suspensionDetails:
         team.status === TeamStatus.SUSPENDED
@@ -761,7 +792,7 @@ export class TeamsService {
                     month: 'short',
                     year: 'numeric',
                   })
-                : 'Recently',
+                : '',
               suspendedBy: team.suspendedBy || 'SportLK Admin',
               reason: team.suspensionReason || 'Violation of code of conduct',
               duration: team.suspensionDuration || '30 Days',
@@ -804,7 +835,7 @@ export class TeamsService {
     team.suspensionDuration = dto.duration || '30 Days';
     team.suspensionNotes = dto.notes || '';
     team.suspendedAt = new Date();
-    team.suspendedBy = dto.adminId || 'SportLK Admin';
+    team.suspendedBy = dto.adminName || 'SportLK Admin';
 
     await this.teamRepository.save(team);
     return this.getAdminTeamDetail(id);
@@ -886,8 +917,8 @@ export class TeamsService {
       throw new NotFoundException(`Team with ID ${dto.teamId} not found`);
     }
 
-    const count = await this.reportRepository.count();
-    const reportNumber = `TR-${101 + count}`;
+    // Counting rows gave two simultaneous reports the same number, and failed after any deletion.
+    const reportNumber = `TR-${randomUUID().slice(0, 8).toUpperCase()}`;
 
     const report = this.reportRepository.create({
       reportNumber,
@@ -902,7 +933,7 @@ export class TeamsService {
     return this.reportRepository.save(report);
   }
 
-  async resolveTeamReport(id: string, dto: ResolveTeamReportDto): Promise<any> {
+  async resolveTeamReport(id: string, dto: ResolveTeamReportDto, adminName?: string): Promise<any> {
     const report = await this.reportRepository.findOne({ where: { id }, relations: ['team'] });
     if (!report) {
       throw new NotFoundException(`Team report with ID ${id} not found`);
@@ -919,6 +950,7 @@ export class TeamsService {
         reason: dto.suspensionReason || report.reason,
         duration: dto.suspensionDuration || '30 Days',
         notes: dto.resolutionNotes || 'Suspended via report resolution',
+        adminName,
       });
     }
 

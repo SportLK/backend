@@ -1,20 +1,18 @@
 import {
   Injectable,
   NotFoundException,
-  InternalServerErrorException,
-  Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, DataSource } from 'typeorm';
+import { Repository, DataSource, QueryRunner } from 'typeorm';
 import { Venue } from '../database/entities/venue.entity';
 import { VenueFacility } from '../database/entities/venue-facility.entity';
+import { CreateFacilityDto } from './dto/create-facility.dto';
 import { CreateVenueDto } from './dto/create-venue.dto';
+import { UpdateVenueDto } from './dto/update-venue.dto';
 import { NearbyVenuesQueryDto } from './dto/nearby-venues-query.dto';
 
 @Injectable()
 export class VenuesService {
-  private readonly logger = new Logger(VenuesService.name);
-
   constructor(
     @InjectRepository(Venue)
     private readonly venueRepository: Repository<Venue>,
@@ -75,45 +73,41 @@ export class VenuesService {
       const venueId = insertResult.insertId;
 
       // 2. Insert Facilities if provided
-      if (facilities && facilities.length > 0) {
-        for (const fac of facilities) {
-          await queryRunner.query(
-            `INSERT INTO venue_facilities (
-              venue_id,
-              sport_type,
-              court_or_pitch_count,
-              has_floodlights,
-              has_parking,
-              has_changing_rooms
-            ) VALUES (?, ?, ?, ?, ?, ?)`,
-            [
-              venueId,
-              fac.sportType,
-              fac.courtOrPitchCount || 1,
-              fac.hasFloodlights ? 1 : 0,
-              fac.hasParking ? 1 : 0,
-              fac.hasChangingRooms ? 1 : 0,
-            ],
-          );
-        }
-      }
+      await this.insertFacilities(queryRunner, venueId, facilities ?? []);
 
       await queryRunner.commitTransaction();
 
       return this.findOne(venueId.toString());
     } catch (error) {
       await queryRunner.rollbackTransaction();
-      this.logger.error(`Failed to create venue: ${error.message}`, error.stack);
-      throw new InternalServerErrorException('Failed to create sports venue');
+      throw error;
     } finally {
       await queryRunner.release();
+    }
+  }
+
+  private async insertFacilities(queryRunner: QueryRunner, venueId: string, facilities: CreateFacilityDto[]) {
+    for (const fac of facilities) {
+      await queryRunner.query(
+        `INSERT INTO venue_facilities (
+          venue_id, sport_type, court_or_pitch_count, has_floodlights, has_parking, has_changing_rooms
+        ) VALUES (?, ?, ?, ?, ?, ?)`,
+        [
+          venueId,
+          fac.sportType,
+          fac.courtOrPitchCount || 1,
+          fac.hasFloodlights ? 1 : 0,
+          fac.hasParking ? 1 : 0,
+          fac.hasChangingRooms ? 1 : 0,
+        ],
+      );
     }
   }
 
   /**
    * Find all active venues (for Organizers selecting venue or Admin catalog)
    */
-  async findAll(sportType?: string, city?: string): Promise<any[]> {
+  async findAll(sportType?: string, city?: string, includeInactive = false): Promise<any[]> {
     const rawVenues = await this.dataSource.query(
       `SELECT 
         v.id,
@@ -129,7 +123,7 @@ export class VenuesService {
         v.longitude as longitude,
         v.latitude as latitude
       FROM venues v
-      WHERE v.is_active = 1
+      WHERE ${includeInactive ? '1 = 1' : 'v.is_active = 1'}
       ${city ? 'AND v.city = ?' : ''}
       ORDER BY v.venue_name ASC`,
       city ? [city] : [],
@@ -154,6 +148,8 @@ export class VenuesService {
 
     let results = rawVenues.map((v) => ({
       ...v,
+      id: String(v.id),
+      isActive: Boolean(v.isActive),
       hourlyBaseRate: Number(v.hourlyBaseRate),
       latitude: Number(v.latitude),
       longitude: Number(v.longitude),
@@ -254,6 +250,8 @@ export class VenuesService {
 
     let mapped = rawVenues.map((v) => ({
       ...v,
+      id: String(v.id),
+      isActive: Boolean(v.isActive),
       hourlyBaseRate: Number(v.hourlyBaseRate),
       latitude: Number(v.latitude),
       longitude: Number(v.longitude),
@@ -305,6 +303,8 @@ export class VenuesService {
 
     return {
       ...venue,
+      id: String(venue.id),
+      isActive: Boolean(venue.isActive),
       hourlyBaseRate: Number(venue.hourlyBaseRate),
       latitude: Number(venue.latitude),
       longitude: Number(venue.longitude),
@@ -315,7 +315,7 @@ export class VenuesService {
   /**
    * Update venue details
    */
-  async update(id: string, updateVenueDto: Partial<CreateVenueDto>): Promise<any> {
+  async update(id: string, updateVenueDto: UpdateVenueDto): Promise<any> {
     await this.findOne(id); // Ensure exists
 
     const {
@@ -328,6 +328,8 @@ export class VenuesService {
       latitude,
       longitude,
       hourlyBaseRate,
+      isActive,
+      facilities,
     } = updateVenueDto;
 
     const updates: string[] = [];
@@ -340,7 +342,7 @@ export class VenuesService {
     if (province !== undefined) { updates.push('province = ?'); params.push(province); }
     if (contactPhone !== undefined) { updates.push('contact_phone = ?'); params.push(contactPhone); }
     if (hourlyBaseRate !== undefined) { updates.push('hourly_base_rate = ?'); params.push(hourlyBaseRate); }
-    if ((updateVenueDto as any).isActive !== undefined) { updates.push('is_active = ?'); params.push((updateVenueDto as any).isActive ? 1 : 0); }
+    if (isActive !== undefined) { updates.push('is_active = ?'); params.push(isActive ? 1 : 0); }
 
     if (latitude !== undefined) {
       updates.push('latitude = ?');
@@ -351,12 +353,23 @@ export class VenuesService {
       params.push(longitude);
     }
 
-    if (updates.length > 0) {
-      params.push(id);
-      await this.dataSource.query(
-        `UPDATE venues SET ${updates.join(', ')} WHERE id = ?`,
-        params,
-      );
+    const queryRunner = this.dataSource.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+    try {
+      if (updates.length > 0) {
+        await queryRunner.query(`UPDATE venues SET ${updates.join(', ')} WHERE id = ?`, [...params, id]);
+      }
+      if (facilities !== undefined) {
+        await queryRunner.query('DELETE FROM venue_facilities WHERE venue_id = ?', [id]);
+        await this.insertFacilities(queryRunner, id, facilities);
+      }
+      await queryRunner.commitTransaction();
+    } catch (error) {
+      await queryRunner.rollbackTransaction();
+      throw error;
+    } finally {
+      await queryRunner.release();
     }
 
     return this.findOne(id);

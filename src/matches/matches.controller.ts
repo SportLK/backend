@@ -22,6 +22,7 @@ import { MatchesGateway } from './matches.gateway';
 import { CreateMatchDto } from './dto/create-match.dto';
 import { UpdateMatchStatusDto } from './dto/update-match-status.dto';
 import { UpdateScoreDto } from './dto/update-score.dto';
+import { VerifyResultDto } from './dto/verify-result.dto';
 import { MatchQueryDto } from './dto/match-query.dto';
 
 @Controller('matches')
@@ -117,14 +118,13 @@ export class MatchesController {
   async verifyMatchResult(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,
-    @Body() body: { action: 'CONFIRMED' | 'DISPUTED'; notes?: string },
+    @Body() dto: VerifyResultDto,
   ) {
-    const action = body?.action === 'DISPUTED' ? 'DISPUTED' : 'CONFIRMED';
     const updatedMatch = await this.matchesService.verifyMatchResult(
       id,
       user.id,
-      action,
-      body?.notes,
+      dto.action,
+      dto.notes,
     );
     if (updatedMatch.score) {
       this.matchesGateway.broadcastScoreUpdate(id, updatedMatch.score);

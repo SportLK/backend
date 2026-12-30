@@ -1,4 +1,4 @@
-import { IsBoolean, IsInt, IsOptional, IsString, Min } from 'class-validator';
+import { IsBoolean, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
 
 export class GenerateBracketDto {
   @IsOptional()
@@ -12,6 +12,7 @@ export class GenerateBracketDto {
   @IsOptional()
   @IsInt()
   @Min(15)
+  @Max(1440)
   matchIntervalMinutes?: number = 90;
 }
 

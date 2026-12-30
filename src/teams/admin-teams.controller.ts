@@ -11,6 +11,7 @@ import {
   HttpStatus,
   UseGuards,
 } from '@nestjs/common';
+import { NotInProductionGuard } from '../common/production.guard';
 import { TeamsService } from './teams.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../common/roles.guard';
@@ -84,6 +85,7 @@ export class AdminTeamsController {
   }
 
   @Post('seed-demo')
+  @UseGuards(NotInProductionGuard)
   @HttpCode(HttpStatus.OK)
   seedDemoData() {
     return this.teamsService.seedDemoData();
@@ -110,7 +112,7 @@ export class AdminTeamsController {
     @CurrentUser() admin: AuthUser,
     @Body() dto: ResolveTeamReportDto,
   ) {
-    return this.teamsService.resolveTeamReport(id, { ...dto, handledByAdminId: admin.id });
+    return this.teamsService.resolveTeamReport(id, { ...dto, handledByAdminId: admin.id }, admin.displayName);
   }
 
   // =========================================================================
@@ -129,7 +131,7 @@ export class AdminTeamsController {
   @Post(':id/suspend')
   @HttpCode(HttpStatus.OK)
   suspendTeam(@Param('id') id: string, @CurrentUser() admin: AuthUser, @Body() dto: SuspendTeamDto) {
-    return this.teamsService.suspendTeam(id, { ...dto, adminId: admin.id });
+    return this.teamsService.suspendTeam(id, { ...dto, adminName: admin.displayName });
   }
 
   @Post(':id/reactivate')

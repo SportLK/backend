@@ -11,10 +11,13 @@ import {
   HttpStatus,
   UseGuards,
 } from '@nestjs/common';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { JwtAuthGuard, OptionalJwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../common/roles.guard';
 import { Roles } from '../common/roles.decorator';
 import { VenuesService } from './venues.service';
+import { AuthUser } from '../common/auth.types';
+import { CurrentUser } from '../common/current-user.decorator';
+import { UpdateVenueDto } from './dto/update-venue.dto';
 import { CreateVenueDto } from './dto/create-venue.dto';
 import { NearbyVenuesQueryDto } from './dto/nearby-venues-query.dto';
 
@@ -45,14 +48,18 @@ export class VenuesController {
 
   /**
    * GET /api/v1/venues
-   * Get all active venues (for Tournament Organizers selecting venues or Admin list)
+   * Get all active venues. An admin can add includeInactive=true to manage deactivated ones.
    */
   @Get()
+  @UseGuards(OptionalJwtAuthGuard)
   findAll(
     @Query('sportType') sportType?: string,
     @Query('city') city?: string,
+    @Query('includeInactive') includeInactive?: string,
+    @CurrentUser() viewer?: AuthUser,
   ) {
-    return this.venuesService.findAll(sportType, city);
+    const showInactive = includeInactive === 'true' && Boolean(viewer?.roles.includes('admin'));
+    return this.venuesService.findAll(sportType, city, showInactive);
   }
 
   /**
@@ -73,7 +80,7 @@ export class VenuesController {
   @Roles('admin')
   update(
     @Param('id') id: string,
-    @Body() updateVenueDto: Partial<CreateVenueDto>,
+    @Body() updateVenueDto: UpdateVenueDto,
   ) {
     return this.venuesService.update(id, updateVenueDto);
   }

@@ -26,7 +26,7 @@ export class RoleApplicationsService {
       : RequestedRole.TEAM_MANAGER;
 
     let assignedOrganizerId: string | null = null;
-    let organization = dto.organization?.trim() ?? '';
+    let organization = dto.organization?.trim().replace(/\s*\|\s*/g, ' / ') ?? '';
     if (requestedRole === RequestedRole.TEAM_MANAGER) {
       assignedOrganizerId = dto.organizerId!;
       const organizer = await this.users.findOne({ where: { id: assignedOrganizerId, isTournamentOrganizer: true } });
@@ -54,8 +54,15 @@ export class RoleApplicationsService {
     return this.applications.save(application);
   }
 
-  listMine(userId: string) {
-    return this.applications.find({ where: { userId }, order: { createdAt: 'DESC' } });
+  async listMine(userId: string) {
+    const rows = await this.applications.find({ where: { userId }, order: { createdAt: 'DESC' } });
+    return rows.map((application) => ({ ...application, ...this.splitNotes(application) }));
+  }
+
+  /** The organization and the applicant's experience share one column, separated by " | ". */
+  private splitNotes(application: RoleApplication) {
+    const [organization = '', ...experience] = (application.justificationNotes ?? '').split(' | ');
+    return { organization, experience: experience.join(' | ') };
   }
 
   async listApprovedOrganizers() {
@@ -94,11 +101,9 @@ export class RoleApplicationsService {
     if (organizerId) query.andWhere('application.assigned_organizer_id = :organizerId', { organizerId });
     const rows = await query.getMany();
     return rows.map((application) => {
-      const [organization = '', ...experience] = (application.justificationNotes ?? '').split(' | ');
       return {
         ...application,
-        organization,
-        experience: experience.join(' | '),
+        ...this.splitNotes(application),
         user: application.user ? {
           id: application.user.id,
           fullName: application.user.fullName,
@@ -113,16 +118,16 @@ export class RoleApplicationsService {
   async review(id: string, reviewerId: string, dto: ReviewRoleApplicationDto, reviewerRole: 'admin' | 'organizer' = 'admin') {
     const { application, roleName } = await this.dataSource.transaction(async (manager) => {
       const applications = manager.getRepository(RoleApplication);
-      const application = await applications.findOne({ where: { id } });
+      const application = await applications.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
       if (!application) throw new NotFoundException('Application not found');
       if (reviewerRole === 'organizer' && application.requestedRole !== RequestedRole.TEAM_MANAGER) {
         throw new NotFoundException('Team manager application not found');
       }
-      if (reviewerRole === 'organizer' && application.assignedOrganizerId !== reviewerId) {
+      if (reviewerRole === 'organizer' && String(application.assignedOrganizerId) !== String(reviewerId)) {
         throw new NotFoundException('This application belongs to another organizer');
       }
       if (application.status !== ApplicationStatus.PENDING) {
-        throw new NotFoundException('This application has already been reviewed');
+        throw new ConflictException('This application has already been reviewed');
       }
 
       application.status = dto.status === 'approved' ? ApplicationStatus.APPROVED : ApplicationStatus.REJECTED;

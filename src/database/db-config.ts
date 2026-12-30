@@ -71,9 +71,13 @@ export function buildDatabaseConfig(): TypeOrmModuleOptions {
     connectTimeout: Number(process.env.DB_CONNECT_TIMEOUT_MS ?? 25000),
     entities: ALL_ENTITIES,
     autoLoadEntities: true,
+    // Schema sync can drop columns, so it never runs against TiDB Cloud or in production.
     synchronize:
-      process.env.DB_SYNCHRONIZE === 'true' ||
-      (process.env.DB_SYNCHRONIZE !== 'false' && process.env.NODE_ENV !== 'production'),
+      !isTiDbCloud &&
+      process.env.NODE_ENV !== 'production' &&
+      process.env.DB_SYNCHRONIZE !== 'false',
+    // How DATETIME values are read and written. Unset keeps the server's local time zone (see README).
+    ...(process.env.DB_TIMEZONE ? { timezone: process.env.DB_TIMEZONE } : {}),
     retryAttempts: 5,
     retryDelay: 3000,
     ssl,

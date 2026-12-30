@@ -81,7 +81,7 @@ export class CommunityService {
     const users = await this.dataSource.getRepository(User).find({
       where: { id: In(authorIds) },
     });
-    const userMap = new Map(users.map((u) => [u.id, u.displayName || u.fullName || u.email]));
+    const userMap = new Map(users.map((u) => [u.id, u.displayName || 'Athlete']));
 
     const likedPosts = await this.likes.find({ where: { userId, postId: In(posts.map((post) => post.id)) } });
     const likedIds = new Set(likedPosts.map((like) => like.postId));
@@ -93,6 +93,9 @@ export class CommunityService {
   }
 
   async createPost(authorId: string, dto: CreatePostDto) {
+    if (dto.communityId && !(await this.communities.exists({ where: { id: dto.communityId } }))) {
+      throw new NotFoundException('Community not found');
+    }
     return this.posts.save(this.posts.create({
       authorId,
       headline: dto.headline?.trim() ?? '',
@@ -139,7 +142,9 @@ export class CommunityService {
     return comment;
   }
 
-  async listComments(postId: string) {
+  async listComments(postId: string, includeHidden = false) {
+    const post = await this.posts.findOne({ where: { id: postId } });
+    if (!post || (post.status !== 'visible' && !includeHidden)) throw new NotFoundException('Post not found');
     const comments = await this.comments.find({ where: { postId }, order: { createdAt: 'ASC' } });
     if (!comments.length) return [];
 
@@ -149,7 +154,7 @@ export class CommunityService {
     const users = await this.dataSource.getRepository(User).find({
       where: { id: In(authorIds) },
     });
-    const userMap = new Map(users.map((u) => [u.id, u.displayName || u.fullName || u.email]));
+    const userMap = new Map(users.map((u) => [u.id, u.displayName || 'Athlete']));
 
     return comments.map((c) => ({
       ...c,

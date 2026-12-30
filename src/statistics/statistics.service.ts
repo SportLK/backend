@@ -15,23 +15,10 @@ export class StatisticsService {
   /**
    * Get high-level platform overview metrics (Admin Dashboard - FR-30, UC-17)
    */
-  async getOverview(): Promise<any> {
-    const safeScalar = async (sql: string, field = 'total'): Promise<number> => {
-      try {
-        const res = await this.dataSource.query(sql);
-        return Number(res?.[0]?.[field] || 0);
-      } catch {
-        return 0;
-      }
-    };
-
-    const safeRows = async (sql: string): Promise<any[]> => {
-      try {
-        return (await this.dataSource.query(sql)) || [];
-      } catch {
-        return [];
-      }
-    };
+  async getOverview(isAdmin = false): Promise<any> {
+    // Errors are not caught here: a dashboard that shows zeros during an outage looks like lost data.
+    const rows = (sql: string): Promise<any[]> => this.dataSource.query(sql);
+    const scalar = async (sql: string): Promise<number> => Number((await rows(sql))[0]?.total ?? 0);
 
     const calcDeltaPct = (curr: number, prev: number): number => {
       if (curr === 0 && prev === 0) return 0;
@@ -63,30 +50,32 @@ export class StatisticsService {
       dailyPostActivity,
       dailyTeamActivity,
       dailyMatchActivity,
+      databaseToday,
     ] = await Promise.all([
-      safeRows('SELECT COUNT(*) as total FROM matches'),
-      safeRows('SELECT match_status as status, COUNT(*) as count FROM matches GROUP BY match_status'),
-      safeRows('SELECT COUNT(*) as total, SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) as active FROM venues'),
-      safeRows('SELECT COUNT(*) as total FROM teams WHERE status = "ACTIVE"'),
-      safeRows('SELECT COUNT(*) as total FROM tournaments'),
-      safeScalar("SELECT COUNT(*) as total FROM tournaments WHERE tournament_status IN ('OPEN_FOR_REGISTRATION', 'ONGOING')"),
-      safeRows('SELECT COUNT(*) as total, SUM(CASE WHEN is_team_manager = 1 THEN 1 ELSE 0 END) as managers, SUM(CASE WHEN is_tournament_organizer = 1 THEN 1 ELSE 0 END) as organizers FROM users'),
-      safeScalar("SELECT COUNT(*) as total FROM role_applications WHERE status = 'PENDING'"),
-      safeScalar("SELECT COUNT(*) as total FROM reports WHERE status IN ('open', 'reviewing')"),
-      safeScalar("SELECT COUNT(*) as total FROM team_reports WHERE status IN ('OPEN', 'IN_REVIEW')"),
-      safeScalar("SELECT COUNT(*) as total FROM tournament_reports WHERE status IN ('OPEN', 'IN_REVIEW')"),
-      safeScalar('SELECT COUNT(*) as total FROM users WHERE created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)'),
-      safeScalar('SELECT COUNT(*) as total FROM users WHERE created_at >= DATE_SUB(NOW(), INTERVAL 60 DAY) AND created_at < DATE_SUB(NOW(), INTERVAL 30 DAY)'),
-      safeScalar('SELECT COUNT(*) as total FROM teams WHERE created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)'),
-      safeScalar('SELECT COUNT(*) as total FROM teams WHERE created_at >= DATE_SUB(NOW(), INTERVAL 60 DAY) AND created_at < DATE_SUB(NOW(), INTERVAL 30 DAY)'),
-      safeScalar('SELECT COUNT(*) as total FROM tournaments WHERE created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)'),
-      safeScalar('SELECT COUNT(*) as total FROM tournaments WHERE created_at >= DATE_SUB(NOW(), INTERVAL 60 DAY) AND created_at < DATE_SUB(NOW(), INTERVAL 30 DAY)'),
-      safeScalar('SELECT COUNT(*) as total FROM matches WHERE created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)'),
-      safeScalar('SELECT COUNT(*) as total FROM matches WHERE created_at >= DATE_SUB(NOW(), INTERVAL 60 DAY) AND created_at < DATE_SUB(NOW(), INTERVAL 30 DAY)'),
-      safeRows('SELECT DATE(created_at) as d, COUNT(*) as cnt FROM users WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) GROUP BY DATE(created_at)'),
-      safeRows('SELECT DATE(created_at) as d, COUNT(*) as cnt FROM community_posts WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) GROUP BY DATE(created_at)'),
-      safeRows('SELECT DATE(created_at) as d, COUNT(*) as cnt FROM teams WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) GROUP BY DATE(created_at)'),
-      safeRows('SELECT DATE(created_at) as d, COUNT(*) as cnt FROM matches WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) GROUP BY DATE(created_at)'),
+      rows('SELECT COUNT(*) as total FROM matches'),
+      rows('SELECT match_status as status, COUNT(*) as count FROM matches GROUP BY match_status'),
+      rows('SELECT COUNT(*) as total, SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) as active FROM venues'),
+      rows("SELECT COUNT(*) as total FROM teams WHERE status = 'ACTIVE'"),
+      rows('SELECT COUNT(*) as total FROM tournaments'),
+      scalar("SELECT COUNT(*) as total FROM tournaments WHERE tournament_status IN ('OPEN_FOR_REGISTRATION', 'ONGOING')"),
+      rows('SELECT COUNT(*) as total, SUM(CASE WHEN is_team_manager = 1 THEN 1 ELSE 0 END) as managers, SUM(CASE WHEN is_tournament_organizer = 1 THEN 1 ELSE 0 END) as organizers FROM users'),
+      scalar("SELECT COUNT(*) as total FROM role_applications WHERE status = 'PENDING'"),
+      scalar("SELECT COUNT(*) as total FROM reports WHERE status IN ('open', 'reviewing')"),
+      scalar("SELECT COUNT(*) as total FROM team_reports WHERE status IN ('OPEN', 'IN_REVIEW')"),
+      scalar("SELECT COUNT(*) as total FROM tournament_reports WHERE status IN ('OPEN', 'IN_REVIEW')"),
+      scalar('SELECT COUNT(*) as total FROM users WHERE created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)'),
+      scalar('SELECT COUNT(*) as total FROM users WHERE created_at >= DATE_SUB(NOW(), INTERVAL 60 DAY) AND created_at < DATE_SUB(NOW(), INTERVAL 30 DAY)'),
+      scalar('SELECT COUNT(*) as total FROM teams WHERE created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)'),
+      scalar('SELECT COUNT(*) as total FROM teams WHERE created_at >= DATE_SUB(NOW(), INTERVAL 60 DAY) AND created_at < DATE_SUB(NOW(), INTERVAL 30 DAY)'),
+      scalar('SELECT COUNT(*) as total FROM tournaments WHERE created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)'),
+      scalar('SELECT COUNT(*) as total FROM tournaments WHERE created_at >= DATE_SUB(NOW(), INTERVAL 60 DAY) AND created_at < DATE_SUB(NOW(), INTERVAL 30 DAY)'),
+      scalar('SELECT COUNT(*) as total FROM matches WHERE created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)'),
+      scalar('SELECT COUNT(*) as total FROM matches WHERE created_at >= DATE_SUB(NOW(), INTERVAL 60 DAY) AND created_at < DATE_SUB(NOW(), INTERVAL 30 DAY)'),
+      rows('SELECT DATE_FORMAT(created_at, \'%Y-%m-%d\') as d, COUNT(*) as cnt FROM users WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) GROUP BY d'),
+      rows('SELECT DATE_FORMAT(created_at, \'%Y-%m-%d\') as d, COUNT(*) as cnt FROM community_posts WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) GROUP BY d'),
+      rows('SELECT DATE_FORMAT(created_at, \'%Y-%m-%d\') as d, COUNT(*) as cnt FROM teams WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) GROUP BY d'),
+      rows('SELECT DATE_FORMAT(created_at, \'%Y-%m-%d\') as d, COUNT(*) as cnt FROM matches WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) GROUP BY d'),
+      rows('SELECT DATE_FORMAT(CURDATE(), \'%Y-%m-%d\') as d'),
     ]);
 
     const statusBreakdown = (matchesByStatusResult || []).reduce((acc: any, row: any) => {
@@ -100,15 +89,7 @@ export class StatisticsService {
       POSTPONED: 0,
     });
 
-    const toDayMap = (rows: any[]) => {
-      const m = new Map<string, number>();
-      for (const r of rows) {
-        if (!r?.d) continue;
-        const iso = r.d instanceof Date ? r.d.toISOString().slice(0, 10) : String(r.d).slice(0, 10);
-        m.set(iso, Number(r.cnt || 0));
-      }
-      return m;
-    };
+    const toDayMap = (activity: any[]) => new Map<string, number>(activity.map((r) => [String(r.d), Number(r.cnt || 0)]));
 
     const userMap = toDayMap(dailyUserSignups);
     const postMap = toDayMap(dailyPostActivity);
@@ -116,13 +97,12 @@ export class StatisticsService {
     const matchMap = toDayMap(dailyMatchActivity);
 
     const dailyActivity: Array<{ date: string; day: string; players: number; teams: number }> = [];
-    const today = new Date();
+    // Days are counted from the database's date, the same clock that groups the rows above.
+    const today = new Date(`${databaseToday[0].d}T00:00:00Z`).getTime();
     for (let offset = 6; offset >= 0; offset -= 1) {
-      const dt = new Date(today);
-      dt.setHours(0, 0, 0, 0);
-      dt.setDate(today.getDate() - offset);
-      const iso = dt.toISOString().slice(0, 10);
-      const dayLabel = dt.toLocaleDateString('en-US', { weekday: 'short' });
+      const date = new Date(today - offset * 86400000);
+      const iso = date.toISOString().slice(0, 10);
+      const dayLabel = date.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' });
       dailyActivity.push({
         date: iso,
         day: dayLabel,
@@ -164,11 +144,14 @@ export class StatisticsService {
         tournamentsPct: calcDeltaPct(tournamentsThisMonth, tournamentsPrevMonth),
         matchesPct: calcDeltaPct(matchesThisMonth, matchesPrevMonth),
       },
-      needsAttention: {
-        pendingApplications: pendingApplicationsCount,
-        openReports: totalOpenReports,
-        liveOrAwaitingMatches: Number(statusBreakdown.LIVE || 0) + Number(statusBreakdown.SCHEDULED || 0),
-      },
+      ...(isAdmin && {
+        needsAttention: {
+          pendingApplications: pendingApplicationsCount,
+          openReports: totalOpenReports,
+          openTournamentReports: Number(openTournamentReports || 0),
+          liveOrAwaitingMatches: Number(statusBreakdown.LIVE || 0) + Number(statusBreakdown.SCHEDULED || 0),
+        },
+      }),
       dailyActivity,
       generatedAt: new Date().toISOString(),
     };
@@ -348,7 +331,7 @@ export class StatisticsService {
    */
   async getPlayerStatistics(userId: string): Promise<any> {
     const user = await this.dataSource.query(
-      'SELECT id, full_name, email, profile_image_url FROM users WHERE id = ?',
+      'SELECT id, full_name, profile_image_url FROM users WHERE id = ?',
       [userId],
     );
 

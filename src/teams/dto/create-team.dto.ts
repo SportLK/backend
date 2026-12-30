@@ -1,4 +1,5 @@
-﻿import { IsEnum, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsEnum, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsMediaSource } from '../../common/validators';
 import { SportType } from '../../database/entities/user-sports-interest.entity';
 
 export class CreateTeamDto {
@@ -16,7 +17,7 @@ export class CreateTeamDto {
   sportType: SportType;
 
   @IsOptional()
-  @IsString()
+  @IsMediaSource()
   logoUrl?: string;
 
   @IsOptional()

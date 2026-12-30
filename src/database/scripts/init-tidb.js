@@ -15,6 +15,31 @@ function parseSqlStatements(sql) {
     .filter(Boolean);
 }
 
+/** Indexes for the queries the apps run most. Adding one changes no data. */
+const PERFORMANCE_INDEXES = [
+  ['matches', 'idx_matches_status_start', 'match_status, scheduled_start_time'],
+  ['matches', 'idx_matches_tournament_start', 'tournament_id, scheduled_start_time'],
+  ['tournaments', 'idx_tournaments_status_created', 'tournament_status, created_at'],
+  ['tournament_brackets', 'idx_brackets_tournament_round', 'tournament_id, round_number, match_sequence_in_round'],
+  ['notifications', 'idx_notifications_recipient_created', 'recipient_id, created_at'],
+  ['community_posts', 'idx_community_posts_status_created', 'status, created_at'],
+  ['community_comments', 'idx_community_comments_post_created', 'post_id, created_at'],
+  ['team_invitations', 'idx_team_invitations_user_status', 'invited_user_id, status'],
+];
+
+async function ensureIndexes(conn, databaseName) {
+  const [rows] = await conn.query(
+    'SELECT DISTINCT TABLE_NAME AS t, INDEX_NAME AS i FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ?',
+    [databaseName],
+  );
+  const existing = new Set(rows.map((row) => `${row.t}.${row.i}`));
+  for (const [table, name, columns] of PERFORMANCE_INDEXES) {
+    if (!existing.has(`${table}.${name}`)) {
+      await conn.query(`CREATE INDEX ${name} ON ${table} (${columns})`);
+    }
+  }
+}
+
 async function ensureTiDbSchema(conn, databaseName) {
   const safeDb = databaseName.replace(/`/g, '``');
   await conn.query(
@@ -53,6 +78,8 @@ async function ensureTiDbSchema(conn, databaseName) {
       'UPDATE venues SET latitude = ST_Y(location_coordinates), longitude = ST_X(location_coordinates) WHERE location_coordinates IS NOT NULL',
     );
   }
+
+  await ensureIndexes(conn, databaseName);
 
   const [tables] = await conn.query('SHOW TABLES;');
   return tables.map((row) => Object.values(row)[0]);

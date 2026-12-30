@@ -9,6 +9,7 @@ import {
   MinLength,
   MaxLength,
 } from 'class-validator';
+import { IsCalendarDate, IsMediaSource } from '../../common/validators';
 import { SportType } from '../../database/entities/user-sports-interest.entity';
 import { TournamentFormat } from '../../database/entities/tournament.entity';
 
@@ -34,25 +35,28 @@ export class CreateTournamentDto {
   @IsOptional()
   @IsInt()
   @Min(2)
+  @Max(64)
   minParticipatingTeams?: number = 2;
 
   @IsOptional()
   @IsNumber()
   @Min(0)
+  @Max(99999999)
   registrationFee?: number = 0;
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   prizePool?: string;
 
-  @IsString()
+  @IsCalendarDate()
   startDate: string;
 
-  @IsString()
+  @IsCalendarDate()
   endDate: string;
 
   @IsOptional()
-  @IsString()
+  @IsCalendarDate()
   registrationDeadline?: string;
 
   @IsOptional()
@@ -61,6 +65,7 @@ export class CreateTournamentDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   city?: string;
 
   @IsOptional()
@@ -72,7 +77,7 @@ export class CreateTournamentDto {
   rules?: string;
 
   @IsOptional()
-  @IsString()
+  @IsMediaSource()
   bannerImageUrl?: string;
 }
 

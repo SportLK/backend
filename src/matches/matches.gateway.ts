@@ -8,17 +8,14 @@ import {
   MessageBody,
   ConnectedSocket,
 } from '@nestjs/websockets';
-import { Logger } from '@nestjs/common';
+import { HttpException, Logger } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
 import { MatchesService } from './matches.service';
 import { UpdateScoreDto } from './dto/update-score.dto';
 import { UpdateMatchStatusDto } from './dto/update-match-status.dto';
 
-@WebSocketGateway({
-  cors: {
-    origin: '*',
-  },
-})
+// Allowed origins are set for the whole server in CorsIoAdapter.
+@WebSocketGateway()
 export class MatchesGateway
   implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect
 {
@@ -34,11 +31,11 @@ export class MatchesGateway
   }
 
   handleConnection(client: Socket) {
-    this.logger.log(`Client connected: ${client.id}`);
+    this.logger.debug(`Client connected: ${client.id}`);
   }
 
   handleDisconnect(client: Socket) {
-    this.logger.log(`Client disconnected: ${client.id}`);
+    this.logger.debug(`Client disconnected: ${client.id}`);
   }
 
   /**
@@ -46,23 +43,22 @@ export class MatchesGateway
    * Event: 'joinMatch' | Payload: { matchId: string }
    */
   @SubscribeMessage('joinMatch')
-  async handleJoinMatch(
-    @ConnectedSocket() client: Socket,
-    @MessageBody() data: { matchId: string },
-  ) {
-    const roomName = `match_${data.matchId}`;
-    await client.join(roomName);
-    this.logger.log(`Client ${client.id} joined room ${roomName}`);
-
-    // Fetch and return current match details and score immediately to the joining client
-    try {
-      const match = await this.matchesService.findOne(data.matchId);
-      client.emit('matchData', match);
-    } catch (error) {
-      client.emit('error', { message: error.message });
+  async handleJoinMatch(@ConnectedSocket() client: Socket, @MessageBody() data: unknown) {
+    const matchId = this.readMatchId(data);
+    if (!matchId) {
+      client.emit('error', { message: 'joinMatch needs a matchId' });
+      return { event: 'joinRejected', data: { reason: 'matchId is required' } };
     }
+    await client.join(`match_${matchId}`);
 
-    return { event: 'joined', matchId: data.matchId };
+    // Send the current state straight away, so a client that reconnects catches up on missed updates.
+    try {
+      client.emit('matchData', await this.matchesService.findOne(matchId));
+    } catch (error) {
+      const message = error instanceof HttpException ? error.message : 'Match details are unavailable right now';
+      client.emit('error', { message });
+    }
+    return { event: 'joined', data: { matchId } };
   }
 
   /**
@@ -70,14 +66,15 @@ export class MatchesGateway
    * Event: 'leaveMatch' | Payload: { matchId: string }
    */
   @SubscribeMessage('leaveMatch')
-  async handleLeaveMatch(
-    @ConnectedSocket() client: Socket,
-    @MessageBody() data: { matchId: string },
-  ) {
-    const roomName = `match_${data.matchId}`;
-    await client.leave(roomName);
-    this.logger.log(`Client ${client.id} left room ${roomName}`);
-    return { event: 'left', matchId: data.matchId };
+  async handleLeaveMatch(@ConnectedSocket() client: Socket, @MessageBody() data: unknown) {
+    const matchId = this.readMatchId(data);
+    if (matchId) await client.leave(`match_${matchId}`);
+    return { event: 'left', data: { matchId } };
+  }
+
+  private readMatchId(data: unknown): string | null {
+    const id = (data as { matchId?: unknown } | null | undefined)?.matchId;
+    return (typeof id === 'string' || typeof id === 'number') && /^\d+$/.test(String(id)) ? String(id) : null;
   }
 
   /**
@@ -117,6 +114,11 @@ export class MatchesGateway
         timestamp: new Date().toISOString(),
       });
     }
+  }
+
+  /** Loads a match and announces its new status. Used when a result comes from the bracket. */
+  async broadcastMatch(matchId: string): Promise<void> {
+    this.broadcastStatusUpdate(matchId, await this.matchesService.findOne(matchId));
   }
 
   /**

@@ -1,11 +1,12 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, Not, Repository } from 'typeorm';
 import {
   Tournament,
   TournamentFormat,
@@ -21,10 +22,20 @@ import {
   TournamentReportStatus,
 } from '../database/entities/tournament-report.entity';
 import { Match, MatchStatus } from '../database/entities/match.entity';
-import { MatchScore } from '../database/entities/match-score.entity';
-import { Team } from '../database/entities/team.entity';
+import { Team, TeamStatus } from '../database/entities/team.entity';
 import { Venue } from '../database/entities/venue.entity';
 import { User } from '../database/entities/user.entity';
+import { AuthUser } from '../common/auth.types';
+import { TournamentProgressionService } from './bracket/tournament-progression.service';
+import {
+  groupRoundName,
+  knockoutPairings,
+  knockoutRoundNames,
+  MIN_GROUP_STAGE_TEAMS,
+  roundRobinRounds,
+  shuffle,
+  splitIntoGroups,
+} from './bracket/bracket-engine';
 import { NotificationsService } from '../notifications/notifications.service';
 import {
   CreateTournamentDto,
@@ -36,6 +47,31 @@ import {
   CreateTournamentReportDto,
   ResolveTournamentReportDto,
 } from './dto';
+
+/** Which lifecycle changes an organizer may make. Finished and cancelled events stay that way. */
+const STATUS_CHANGES: Record<TournamentStatus, TournamentStatus[]> = {
+  [TournamentStatus.DRAFT]: [TournamentStatus.OPEN_FOR_REGISTRATION, TournamentStatus.CANCELLED],
+  [TournamentStatus.OPEN_FOR_REGISTRATION]: [
+    TournamentStatus.DRAFT, TournamentStatus.REGISTRATION_CLOSED, TournamentStatus.ONGOING, TournamentStatus.CANCELLED,
+  ],
+  [TournamentStatus.REGISTRATION_CLOSED]: [
+    TournamentStatus.OPEN_FOR_REGISTRATION, TournamentStatus.ONGOING, TournamentStatus.CANCELLED,
+  ],
+  [TournamentStatus.ONGOING]: [TournamentStatus.COMPLETED, TournamentStatus.CANCELLED],
+  [TournamentStatus.COMPLETED]: [],
+  [TournamentStatus.CANCELLED]: [],
+};
+
+const readable = (value: string) => value.toLowerCase().replace(/_/g, ' ');
+const sameId = (a: unknown, b: unknown) => String(a) === String(b);
+
+/** Registration closes at the end of the deadline day in Sri Lanka, wherever the server runs. */
+const todayInSriLanka = () => new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
+
+type TournamentRules = Pick<
+  Tournament,
+  'minParticipatingTeams' | 'maxParticipatingTeams' | 'tournamentFormat' | 'startDate' | 'endDate' | 'registrationDeadline'
+>;
 
 @Injectable()
 export class TournamentsService {
@@ -57,6 +93,7 @@ export class TournamentsService {
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
     private readonly notifications: NotificationsService,
+    private readonly progression: TournamentProgressionService,
     private readonly dataSource: DataSource,
   ) {}
 
@@ -64,7 +101,35 @@ export class TournamentsService {
   // 1. TOURNAMENT CRUD & SEARCH
   // =========================================================================
 
+  private assertValidRules(rules: TournamentRules) {
+    if (rules.minParticipatingTeams > rules.maxParticipatingTeams) {
+      throw new BadRequestException('Minimum teams cannot be more than maximum teams');
+    }
+    if (rules.endDate < rules.startDate) {
+      throw new BadRequestException('The end date cannot be before the start date');
+    }
+    if (rules.registrationDeadline && rules.registrationDeadline > rules.startDate) {
+      throw new BadRequestException('The registration deadline cannot be after the start date');
+    }
+    if (rules.tournamentFormat === TournamentFormat.GROUP_AND_KNOCKOUT && rules.maxParticipatingTeams < MIN_GROUP_STAGE_TEAMS) {
+      throw new BadRequestException(`A group and knockout tournament needs room for at least ${MIN_GROUP_STAGE_TEAMS} teams`);
+    }
+  }
+
+  private minimumTeams(tournament: Pick<Tournament, 'tournamentFormat' | 'minParticipatingTeams'>): number {
+    const formatMinimum = tournament.tournamentFormat === TournamentFormat.GROUP_AND_KNOCKOUT ? MIN_GROUP_STAGE_TEAMS : 2;
+    return Math.max(formatMinimum, tournament.minParticipatingTeams || 2);
+  }
+
   async createTournament(organizerId: string, dto: CreateTournamentDto) {
+    this.assertValidRules({
+      minParticipatingTeams: dto.minParticipatingTeams ?? 2,
+      maxParticipatingTeams: dto.maxParticipatingTeams ?? 16,
+      tournamentFormat: dto.tournamentFormat ?? TournamentFormat.KNOCKOUT_SINGLE,
+      startDate: dto.startDate,
+      endDate: dto.endDate,
+      registrationDeadline: dto.registrationDeadline ?? null,
+    });
     if (dto.venueId) {
       const venue = await this.venueRepo.findOne({ where: { id: dto.venueId } });
       if (!venue) {
@@ -114,7 +179,8 @@ export class TournamentsService {
     }
     if (query.search) {
       qb.andWhere(
-        '(tournament.tournamentName LIKE :search OR tournament.description LIKE :search)',
+        `(tournament.tournamentName LIKE :search OR tournament.description LIKE :search
+          OR tournament.city LIKE :search OR venue.venueName LIKE :search OR venue.city LIKE :search)`,
         { search: `%${query.search}%` },
       );
     }
@@ -123,33 +189,45 @@ export class TournamentsService {
     return qb.getMany();
   }
 
+  /**
+   * Each list is loaded on its own. Joining them multiplied the rows (teams x matches x brackets)
+   * and repeated every uploaded receipt in each one.
+   */
   async findOne(id: string) {
     const tournament = await this.tournamentRepo.findOne({
       where: { id },
-      relations: [
-        'organizer',
-        'venue',
-        'venue.facilities',
-        'registrations',
-        'registrations.team',
-        'matches',
-        'matches.homeTeam',
-        'matches.awayTeam',
-        'matches.score',
-        'matches.winnerTeam',
-        'brackets',
-        'brackets.team1',
-        'brackets.team2',
-        'brackets.winner',
-        'brackets.match',
-      ],
+      relations: ['organizer', 'venue', 'venue.facilities'],
     });
-
     if (!tournament) {
       throw new NotFoundException(`Tournament with ID ${id} not found`);
     }
 
-    return tournament;
+    const [registrations, matches, brackets] = await Promise.all([
+      this.registrationSummaries([id]),
+      this.getSchedules(id),
+      this.bracketRepo.find({
+        where: { tournamentId: id },
+        relations: ['team1', 'team2', 'winner', 'match'],
+        order: { roundNumber: 'ASC', matchSequenceInRound: 'ASC' },
+      }),
+    ]);
+    return Object.assign(tournament, { registrations, matches, brackets });
+  }
+
+  /** Registrations without the uploaded receipt, which can be several megabytes each. */
+  private async registrationSummaries(tournamentIds: string[]) {
+    if (!tournamentIds.length) return [];
+    const { entities, raw } = await this.registrationRepo
+      .createQueryBuilder('reg')
+      .select([
+        'reg.id', 'reg.tournamentId', 'reg.teamId', 'reg.registrationStatus', 'reg.receiptUploadedAt', 'reg.registeredAt',
+      ])
+      .addSelect('reg.receipt_image_url IS NOT NULL', 'has_receipt')
+      .leftJoinAndSelect('reg.team', 'team')
+      .where('reg.tournament_id IN (:...tournamentIds)', { tournamentIds })
+      .orderBy('reg.registered_at', 'ASC')
+      .getRawAndEntities();
+    return entities.map((entity, i) => Object.assign(entity, { hasReceipt: Boolean(Number(raw[i].has_receipt)) }));
   }
 
   async updateTournament(id: string, userId: string, dto: UpdateTournamentDto, isAdmin = false) {
@@ -176,108 +254,95 @@ export class TournamentsService {
     }
 
     const previousStatus = tournament.tournamentStatus;
+    const { tournamentStatus: nextStatus, ...fields } = dto;
 
-    if (dto.venueId && dto.venueId !== tournament.venueId) {
+    if (nextStatus && nextStatus !== previousStatus && !STATUS_CHANGES[previousStatus].includes(nextStatus)) {
+      throw new BadRequestException(
+        `A tournament that is ${readable(previousStatus)} cannot be changed to ${readable(nextStatus)}`,
+      );
+    }
+
+    if (dto.venueId && !sameId(dto.venueId, tournament.venueId)) {
       const venue = await this.venueRepo.findOne({ where: { id: dto.venueId } });
       if (!venue) {
         throw new NotFoundException(`Venue with ID ${dto.venueId} not found`);
       }
     }
 
-    // When organizer starts the tournament, ensure required teams are confirmed
-    // and auto-generate fixtures/bracket if none have been created yet.
-    const isStartingNow =
-      dto.tournamentStatus === TournamentStatus.ONGOING &&
-      previousStatus !== TournamentStatus.ONGOING;
+    // Leave out fields the request did not send, so they keep their current value in memory too.
+    const changes = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+    if (Object.keys(changes).length) {
+      if (
+        (dto.sportType && dto.sportType !== tournament.sportType) ||
+        (dto.tournamentFormat && dto.tournamentFormat !== tournament.tournamentFormat)
+      ) {
+        await this.assertRulesNotInUse(id, Boolean(dto.sportType && dto.sportType !== tournament.sportType));
+      }
+      Object.assign(tournament, changes);
+      this.assertValidRules(tournament);
+    }
 
-    let confirmedRegs: TournamentRegistration[] = [];
+    const isStartingNow = nextStatus === TournamentStatus.ONGOING && previousStatus !== TournamentStatus.ONGOING;
     if (isStartingNow) {
-      confirmedRegs = await this.registrationRepo.find({
-        where: {
-          tournamentId: id,
-          registrationStatus: RegistrationStatus.CONFIRMED,
-        },
-        relations: ['team'],
+      const confirmed = await this.registrationRepo.count({
+        where: { tournamentId: id, registrationStatus: RegistrationStatus.CONFIRMED },
       });
-      const minRequired = Math.max(2, tournament.minParticipatingTeams || 2);
-      if (confirmedRegs.length < minRequired) {
+      const minRequired = this.minimumTeams(tournament);
+      if (confirmed < minRequired) {
         throw new BadRequestException(
-          `Cannot start tournament yet: at least ${minRequired} confirmed teams are required (${confirmedRegs.length} confirmed).`,
+          `Cannot start tournament yet: at least ${minRequired} confirmed teams are required (${confirmed} confirmed).`,
         );
       }
     }
 
-    Object.assign(tournament, dto);
-    await this.tournamentRepo.save(tournament);
+    await this.progression.withTournament(id, async (manager) => {
+      if (Object.keys(changes).length) await manager.update(Tournament, id, changes);
+      if (isStartingNow && (await manager.count(Match, { where: { tournamentId: id } })) === 0) {
+        await this.buildBracket(manager, tournament, {});
+      } else if (nextStatus && nextStatus !== previousStatus) {
+        tournament.tournamentStatus = nextStatus;
+        await manager.update(Tournament, id, { tournamentStatus: nextStatus });
+      }
+    });
 
     if (isStartingNow) {
-      const existingMatchesCount = await this.matchRepo.count({ where: { tournamentId: id } });
-      if (existingMatchesCount === 0) {
-        await this.generateBracket(id, userId, { seedRandomly: true }, false);
-      }
-
-      // Notify all confirmed team managers that the tournament has started
-      await Promise.all(
-        confirmedRegs
-          .filter((r) => r.team?.managerId)
-          .map((r) =>
-            this.notifications
-              .create(
-                r.team.managerId,
-                'Tournament Started!',
-                `"${tournament.tournamentName}" is now underway! Check fixtures for match times and live scoring.`,
-                'SYSTEM',
-              )
-              .catch(() => undefined),
-          ),
+      await this.notifyConfirmedManagers(
+        id,
+        'Tournament Started!',
+        `"${tournament.tournamentName}" is now underway! Check fixtures for match times and live scoring.`,
       );
     }
-
-    if (
-      dto.tournamentStatus === TournamentStatus.COMPLETED &&
-      previousStatus !== TournamentStatus.COMPLETED
-    ) {
-      const allConfirmed = await this.registrationRepo.find({
-        where: {
-          tournamentId: id,
-          registrationStatus: RegistrationStatus.CONFIRMED,
-        },
-        relations: ['team'],
-      });
-      await Promise.all(
-        allConfirmed
-          .filter((r) => r.team?.managerId)
-          .map((r) =>
-            this.notifications
-              .create(
-                r.team.managerId,
-                'Tournament Concluded',
-                `"${tournament.tournamentName}" has finished! View completed match results and standings in SportLK.`,
-                'SYSTEM',
-              )
-              .catch(() => undefined),
-          ),
+    if (nextStatus === TournamentStatus.COMPLETED && previousStatus !== TournamentStatus.COMPLETED) {
+      await this.notifyConfirmedManagers(
+        id,
+        'Tournament Concluded',
+        `"${tournament.tournamentName}" has finished! View completed match results and standings in SportLK.`,
       );
     }
 
     return this.findOne(id);
   }
 
-  private async initializeMatchScore(manager: any, matchId: string) {
-    const scoreRepo = manager.getRepository(MatchScore);
-    const existing = await scoreRepo.findOne({ where: { matchId } });
-    if (existing) return existing;
-    const score = scoreRepo.create({
-      matchId,
-      homeTeamScoreDisplay: '0',
-      awayTeamScoreDisplay: '0',
-      detailedScorecardJson: {
-        events: [],
-        timeline: [],
-        currentStatus: 'Scheduled fixture',
-      },
-    });
-    return scoreRepo.save(score);
+  private async assertRulesNotInUse(tournamentId: string, sportChanged: boolean) {
+    if (await this.matchRepo.count({ where: { tournamentId } })) {
+      throw new BadRequestException('The sport and format cannot be changed once fixtures exist');
+    }
+    if (sportChanged && (await this.registrationRepo.count({ where: { tournamentId } }))) {
+      throw new BadRequestException('The sport cannot be changed once teams have registered');
+    }
+  }
+
+  private async notifyConfirmedManagers(tournamentId: string, title: string, body: string) {
+    const teams = await this.teamRepo
+      .createQueryBuilder('team')
+      .innerJoin(TournamentRegistration, 'reg', 'reg.team_id = team.id')
+      .where('reg.tournament_id = :tournamentId', { tournamentId })
+      .andWhere('reg.registration_status = :status', { status: RegistrationStatus.CONFIRMED })
+      .getMany();
+    const managerIds = [...new Set(teams.map((team) => String(team.managerId)))];
+    await Promise.all(
+      managerIds.map((managerId) => this.notifications.create(managerId, title, body, 'SYSTEM').catch(() => undefined)),
+    );
   }
 
   async suspendTournament(id: string, requestedStatus?: TournamentStatus) {
@@ -302,11 +367,16 @@ export class TournamentsService {
       throw new NotFoundException(`Tournament with ID ${id} not found`);
     }
 
-    if (!isAdmin && tournament.organizerId !== userId) {
+    if (!isAdmin && !sameId(tournament.organizerId, userId)) {
       throw new ForbiddenException('Only the organizer or an admin can delete this tournament');
     }
 
-    await this.tournamentRepo.remove(tournament);
+    await this.dataSource.transaction(async (manager) => {
+      // Results stay as match history; fixtures that will now never be played would otherwise
+      // be left in every schedule with no tournament.
+      await manager.delete(Match, { tournamentId: id, matchStatus: Not(MatchStatus.COMPLETED) });
+      await manager.remove(Tournament, tournament);
+    });
     return { success: true, message: `Tournament ${id} deleted successfully` };
   }
 
@@ -317,9 +387,13 @@ export class TournamentsService {
   async getOrganizerWorkspace(organizerId: string) {
     const tournaments = await this.tournamentRepo.find({
       where: { organizerId },
-      relations: ['venue', 'registrations', 'registrations.team'],
+      relations: ['venue'],
       order: { createdAt: 'DESC' },
     });
+    const registrations = await this.registrationSummaries(tournaments.map((t) => t.id));
+    for (const tournament of tournaments) {
+      tournament.registrations = registrations.filter((reg) => sameId(reg.tournamentId, tournament.id));
+    }
 
     const total = tournaments.length;
     const ongoing = tournaments.filter((t) => t.tournamentStatus === TournamentStatus.ONGOING).length;
@@ -345,10 +419,7 @@ export class TournamentsService {
   // =========================================================================
 
   async registerTeam(tournamentId: string, teamManagerId: string, dto: RegisterTeamDto) {
-    const tournament = await this.tournamentRepo.findOne({
-      where: { id: tournamentId },
-      relations: ['registrations'],
-    });
+    const tournament = await this.tournamentRepo.findOne({ where: { id: tournamentId } });
 
     if (!tournament) {
       throw new NotFoundException(`Tournament with ID ${tournamentId} not found`);
@@ -358,13 +429,21 @@ export class TournamentsService {
       throw new BadRequestException('This tournament is currently not open for registration');
     }
 
+    if (tournament.registrationDeadline && tournament.registrationDeadline < todayInSriLanka()) {
+      throw new BadRequestException(`Registration closed on ${tournament.registrationDeadline}`);
+    }
+
     const team = await this.teamRepo.findOne({ where: { id: dto.teamId } });
     if (!team) {
       throw new NotFoundException(`Team with ID ${dto.teamId} not found`);
     }
 
-    if (team.managerId !== teamManagerId) {
+    if (!sameId(team.managerId, teamManagerId)) {
       throw new ForbiddenException('You can only register a team that you manage');
+    }
+
+    if (team.status !== TeamStatus.ACTIVE) {
+      throw new ForbiddenException(`A team that is ${readable(team.status)} cannot register for tournaments`);
     }
 
     // Check if team sport matches tournament sport
@@ -403,14 +482,6 @@ export class TournamentsService {
       return this.registrationRepo.save(existingReg);
     }
 
-    const confirmedCount = tournament.registrations?.filter(
-      (r) => r.registrationStatus === RegistrationStatus.CONFIRMED,
-    ).length || 0;
-
-    if (confirmedCount >= tournament.maxParticipatingTeams) {
-      throw new BadRequestException('This tournament has already reached its maximum team capacity');
-    }
-
     const initialStatus = receiptUrl || entryFee > 0
       ? RegistrationStatus.PAYMENT_PENDING
       : RegistrationStatus.CONFIRMED;
@@ -424,7 +495,10 @@ export class TournamentsService {
       registrationStatus: initialStatus,
     });
 
-    const savedReg = await this.registrationRepo.save(reg);
+    const savedReg = await this.progression.withTournament(tournamentId, async (manager) => {
+      await this.assertHasRoom(manager, tournament);
+      return manager.save(TournamentRegistration, reg);
+    });
 
     // Notify the organizer about new registration
     await this.notifications.create(
@@ -450,11 +524,39 @@ export class TournamentsService {
       .getMany();
   }
 
-  async listRegistrations(tournamentId: string) {
-    return this.registrationRepo.find({
-      where: { tournamentId },
+  private async assertHasRoom(manager: EntityManager, tournament: Tournament) {
+    const confirmed = await manager.count(TournamentRegistration, {
+      where: { tournamentId: tournament.id, registrationStatus: RegistrationStatus.CONFIRMED },
+    });
+    if (confirmed >= tournament.maxParticipatingTeams) {
+      throw new BadRequestException('This tournament has already reached its maximum team capacity');
+    }
+  }
+
+  /** Everyone can see who registered; receipts and contacts are for the organizer, an admin and that team's manager. */
+  async listRegistrations(tournamentId: string, viewer?: AuthUser) {
+    const tournament = await this.tournamentRepo.findOne({ where: { id: tournamentId }, select: ['id', 'organizerId'] });
+    if (!tournament) throw new NotFoundException(`Tournament with ID ${tournamentId} not found`);
+    if (!viewer) return this.registrationSummaries([tournamentId]);
+
+    const seesAll = viewer.roles.includes('admin') || sameId(tournament.organizerId, viewer.id);
+    const summaries = await this.registrationSummaries([tournamentId]);
+    const visible = summaries.filter((reg) => seesAll || sameId(reg.team?.managerId, viewer.id));
+    if (!visible.length) return summaries;
+
+    const detailed = await this.registrationRepo.find({
+      where: { id: In(visible.map((reg) => reg.id)) },
       relations: ['team', 'team.manager'],
-      order: { registeredAt: 'ASC' },
+    });
+    const byId = new Map(detailed.map((reg) => [String(reg.id), reg]));
+    return summaries.map((summary) => {
+      const reg = byId.get(String(summary.id));
+      if (!reg) return summary;
+      return {
+        ...reg,
+        hasReceipt: summary.hasReceipt,
+        team: { ...reg.team.toJSON(), manager: reg.team.manager?.toPrivateJSON() },
+      };
     });
   }
 
@@ -470,7 +572,7 @@ export class TournamentsService {
       throw new NotFoundException(`Tournament with ID ${tournamentId} not found`);
     }
 
-    if (!isAdmin && tournament.organizerId !== userId) {
+    if (!isAdmin && !sameId(tournament.organizerId, userId)) {
       throw new ForbiddenException('Only the organizer or an admin can manage registrations');
     }
 
@@ -483,17 +585,22 @@ export class TournamentsService {
       throw new NotFoundException(`Registration with ID ${registrationId} not found`);
     }
 
-    reg.registrationStatus = dto.status;
-    const updated = await this.registrationRepo.save(reg);
+    const updated = await this.progression.withTournament(tournamentId, async (manager) => {
+      if (dto.status === RegistrationStatus.CONFIRMED && reg.registrationStatus !== RegistrationStatus.CONFIRMED) {
+        await this.assertHasRoom(manager, tournament);
+      }
+      reg.registrationStatus = dto.status;
+      return manager.save(TournamentRegistration, reg);
+    });
 
     // Notify team manager
     if (reg.team?.managerId) {
       await this.notifications.create(
         reg.team.managerId,
         'Tournament Registration Update',
-        `Your registration for "${tournament.tournamentName}" is now ${dto.status}.`,
+        `Your registration for "${tournament.tournamentName}" is now ${readable(dto.status)}.`,
         'SYSTEM',
-      );
+      ).catch(() => undefined);
     }
 
     return updated;
@@ -509,245 +616,146 @@ export class TournamentsService {
     dto: GenerateBracketDto,
     isAdmin = false,
   ) {
-    const tournament = await this.tournamentRepo.findOne({
-      where: { id: tournamentId },
-      relations: ['registrations', 'registrations.team'],
-    });
-
-    if (!tournament) {
-      throw new NotFoundException(`Tournament with ID ${tournamentId} not found`);
-    }
-
-    if (!isAdmin && tournament.organizerId !== userId) {
-      throw new ForbiddenException('Only the tournament organizer or admin can generate brackets');
-    }
-
-    const confirmedRegs = (tournament.registrations || []).filter(
-      (r) => r.registrationStatus === RegistrationStatus.CONFIRMED,
-    );
-
-    if (confirmedRegs.length < tournament.minParticipatingTeams) {
-      throw new BadRequestException(
-        `Tournament requires at least ${tournament.minParticipatingTeams} confirmed teams to generate brackets. Current confirmed: ${confirmedRegs.length}`,
-      );
-    }
-
-    const venueId = dto.venueId || tournament.venueId;
-    const intervalMinutes = dto.matchIntervalMinutes || 90;
-
-    let teams = confirmedRegs.map((r) => r.team).filter((t): t is Team => !!t);
-    if (dto.seedRandomly !== false) {
-      teams = [...teams].sort(() => Math.random() - 0.5);
-    }
-
-    return this.dataSource.transaction(async (manager) => {
-      // Clear any prior brackets and tournament matches
-      await manager.delete(TournamentBracket, { tournamentId });
-      await manager.delete(Match, { tournamentId });
-
-      let createdBrackets: TournamentBracket[] = [];
-
-      if (tournament.tournamentFormat === TournamentFormat.ROUND_ROBIN) {
-        createdBrackets = await this.generateRoundRobin(manager, tournament, teams, venueId, intervalMinutes);
-      } else {
-        // Default to Knockout (Single elimination)
-        createdBrackets = await this.generateKnockout(manager, tournament, teams, venueId, intervalMinutes);
+    return this.progression.withTournament(tournamentId, async (manager, tournament) => {
+      if (!isAdmin && !sameId(tournament.organizerId, userId)) {
+        throw new ForbiddenException('Only the tournament organizer or admin can generate brackets');
       }
-
-      // Mark tournament ONGOING and REGISTRATION_CLOSED
-      tournament.tournamentStatus = TournamentStatus.ONGOING;
-      await manager.save(Tournament, tournament);
-
-      return {
-        message: 'Bracket successfully generated and fixtures scheduled.',
-        tournamentFormat: tournament.tournamentFormat,
-        totalTeams: teams.length,
-        bracketsCount: createdBrackets.length,
-        brackets: createdBrackets,
-      };
+      if ([TournamentStatus.COMPLETED, TournamentStatus.CANCELLED].includes(tournament.tournamentStatus)) {
+        throw new BadRequestException(`Fixtures cannot be generated for a tournament that is ${readable(tournament.tournamentStatus)}`);
+      }
+      if (dto.venueId && !(await manager.exists(Venue, { where: { id: dto.venueId } }))) {
+        throw new NotFoundException(`Venue with ID ${dto.venueId} not found`);
+      }
+      return this.buildBracket(manager, tournament, dto);
     });
   }
 
-  private async generateKnockout(
-    manager: any,
-    tournament: Tournament,
-    teams: Team[],
-    venueId: string | null,
-    intervalMinutes: number,
-  ): Promise<TournamentBracket[]> {
-    const teamCount = teams.length;
-    // Find next power of 2: 4, 8, 16, 32
-    let bracketSize = 2;
-    while (bracketSize < teamCount) {
-      bracketSize *= 2;
+  /** Replaces the fixtures and marks the tournament as started. Runs inside the caller's transaction. */
+  private async buildBracket(manager: EntityManager, tournament: Tournament, dto: GenerateBracketDto) {
+    const tournamentId = tournament.id;
+    const started = await manager.count(Match, {
+      where: { tournamentId, matchStatus: Not(In([MatchStatus.SCHEDULED, MatchStatus.POSTPONED])) },
+    });
+    if (started) {
+      throw new ConflictException('Fixtures cannot be regenerated after a match has started, because its result would be lost');
     }
 
-    const totalRounds = Math.log2(bracketSize);
-    const roundNames = this.getKnockoutRoundNames(totalRounds);
+    const confirmed = await manager.find(TournamentRegistration, {
+      select: { id: true, teamId: true },
+      where: { tournamentId, registrationStatus: RegistrationStatus.CONFIRMED },
+      order: { registeredAt: 'ASC' },
+    });
+    const minRequired = this.minimumTeams(tournament);
+    if (confirmed.length < minRequired) {
+      throw new BadRequestException(
+        `Tournament requires at least ${minRequired} confirmed teams to generate brackets. Current confirmed: ${confirmed.length}`,
+      );
+    }
 
-    const bracketRepo = manager.getRepository(TournamentBracket);
-    const matchRepo = manager.getRepository(Match);
+    const registered = confirmed.map((reg) => String(reg.teamId));
+    const teamIds = dto.seedRandomly !== false ? shuffle(registered) : registered;
 
-    const roundBrackets: TournamentBracket[][] = [];
-    const baseDate = new Date(tournament.startDate);
+    await manager.delete(TournamentBracket, { tournamentId });
+    await manager.delete(Match, { tournamentId });
 
-    // Build the bracket nodes from Finals back to Round 1
-    // Round indices: 1 to totalRounds (e.g. 1 = QF, 2 = SF, 3 = Final)
-    for (let round = 1; round <= totalRounds; round++) {
-      const matchesInRound = bracketSize / Math.pow(2, round);
-      const currentRoundBrackets: TournamentBracket[] = [];
+    const kickOff = new Date(tournament.startDate).getTime();
+    const interval = (dto.matchIntervalMinutes || 90) * 60000;
+    let scheduled = 0;
+    const schedule = async (homeTeamId: string, awayTeamId: string) => {
+      const match = await this.progression.createFixture(manager, {
+        tournamentId,
+        sportType: tournament.sportType,
+        homeTeamId,
+        awayTeamId,
+        venueId: dto.venueId || tournament.venueId || null,
+        scheduledStartTime: new Date(kickOff + scheduled * interval),
+      });
+      scheduled += 1;
+      return match.id;
+    };
 
-      for (let seq = 1; seq <= matchesInRound; seq++) {
-        const bracket = bracketRepo.create({
-          tournamentId: tournament.id,
-          roundNumber: round,
-          roundName: roundNames[round - 1] || `Round ${round}`,
-          matchSequenceInRound: seq,
-          team1Id: null,
-          team2Id: null,
-          winnerId: null,
-          matchId: null,
-          nextBracketId: null,
-        });
-        currentRoundBrackets.push(bracket);
+    switch (tournament.tournamentFormat) {
+      case TournamentFormat.ROUND_ROBIN:
+        for (const [index, fixtures] of roundRobinRounds(teamIds).entries()) {
+          await this.saveFixtureRound(manager, tournamentId, index + 1, `Matchday ${index + 1}`, fixtures, schedule);
+        }
+        break;
+      case TournamentFormat.GROUP_AND_KNOCKOUT: {
+        const groups = splitIntoGroups(teamIds);
+        for (const [index, group] of groups.entries()) {
+          await this.saveFixtureRound(manager, tournamentId, index + 1, groupRoundName(index), roundRobinRounds(group).flat(), schedule);
+        }
+        // Filled with the top two of each group when the group stage is over.
+        await this.createKnockoutNodes(manager, tournamentId, groups.length, groups.length + 1);
+        break;
       }
-      roundBrackets.push(currentRoundBrackets);
-    }
-
-    // Save all bracket nodes first so we have IDs
-    for (let r = 0; r < roundBrackets.length; r++) {
-      roundBrackets[r] = await bracketRepo.save(roundBrackets[r]);
-    }
-
-    // Link nextBracketId from round r to round r + 1
-    for (let r = 0; r < roundBrackets.length - 1; r++) {
-      const current = roundBrackets[r];
-      const nextRound = roundBrackets[r + 1];
-
-      for (let i = 0; i < current.length; i++) {
-        const parentIndex = Math.floor(i / 2);
-        current[i].nextBracketId = nextRound[parentIndex].id;
-      }
-      await bracketRepo.save(current);
-    }
-
-    // Seed Round 1 with teams
-    const round1 = roundBrackets[0];
-    let matchTimeCounter = 0;
-
-    for (let i = 0; i < round1.length; i++) {
-      const team1 = teams[i * 2] || null;
-      const team2 = teams[i * 2 + 1] || null;
-
-      round1[i].team1Id = team1?.id || null;
-      round1[i].team2Id = team2?.id || null;
-
-      // If both teams exist, create scheduled Match
-      if (team1 && team2) {
-        const matchStartTime = new Date(baseDate.getTime() + matchTimeCounter * intervalMinutes * 60000);
-        matchTimeCounter++;
-
-        const match = matchRepo.create({
-          tournamentId: tournament.id,
-          sportType: tournament.sportType,
-          homeTeamId: team1.id,
-          awayTeamId: team2.id,
-          venueId: venueId || null,
-          scheduledStartTime: matchStartTime,
-          matchStatus: MatchStatus.SCHEDULED,
-        });
-        const savedMatch = await matchRepo.save(match);
-        await this.initializeMatchScore(manager, savedMatch.id);
-        round1[i].matchId = savedMatch.id;
-      } else if (team1 && !team2) {
-        // BYE: team1 advances automatically!
-        round1[i].winnerId = team1.id;
-        if (round1[i].nextBracketId) {
-          const nextNode = await bracketRepo.findOne({ where: { id: round1[i].nextBracketId } });
-          if (nextNode) {
-            if (!nextNode.team1Id) nextNode.team1Id = team1.id;
-            else nextNode.team2Id = team1.id;
-            await bracketRepo.save(nextNode);
+      default: {
+        const pairings = knockoutPairings(teamIds);
+        const [firstRound] = await this.createKnockoutNodes(manager, tournamentId, pairings.length, 1);
+        for (const [index, [team1, team2]] of pairings.entries()) {
+          const node = firstRound[index];
+          node.team1Id = team1;
+          node.team2Id = team2;
+          if (team2) {
+            node.matchId = await schedule(team1, team2);
+            await manager.save(TournamentBracket, node);
+          } else {
+            await this.progression.settle(manager, tournament, node, team1); // a bye
           }
         }
       }
     }
 
-    await bracketRepo.save(round1);
+    tournament.tournamentStatus = TournamentStatus.ONGOING;
+    await manager.update(Tournament, tournamentId, { tournamentStatus: TournamentStatus.ONGOING });
 
-    // Return flattened list
-    return bracketRepo.find({
-      where: { tournamentId: tournament.id },
+    const brackets = await manager.find(TournamentBracket, {
+      where: { tournamentId },
       relations: ['team1', 'team2', 'winner', 'match'],
       order: { roundNumber: 'ASC', matchSequenceInRound: 'ASC' },
     });
+    return {
+      message: 'Bracket successfully generated and fixtures scheduled.',
+      tournamentFormat: tournament.tournamentFormat,
+      totalTeams: teamIds.length,
+      bracketsCount: brackets.length,
+      brackets,
+    };
   }
 
-  private getKnockoutRoundNames(totalRounds: number): string[] {
-    const names: string[] = [];
-    for (let r = 1; r <= totalRounds; r++) {
-      const fromFinal = totalRounds - r;
-      if (fromFinal === 0) names.push('Final');
-      else if (fromFinal === 1) names.push('Semi-Final');
-      else if (fromFinal === 2) names.push('Quarter-Final');
-      else if (fromFinal === 3) names.push('Round of 16');
-      else if (fromFinal === 4) names.push('Round of 32');
-      else names.push(`Round ${r}`);
+  private async saveFixtureRound(
+    manager: EntityManager,
+    tournamentId: string,
+    roundNumber: number,
+    roundName: string,
+    fixtures: Array<[string, string]>,
+    schedule: (home: string, away: string) => Promise<string>,
+  ) {
+    for (const [index, [team1Id, team2Id]] of fixtures.entries()) {
+      await manager.save(TournamentBracket, manager.create(TournamentBracket, {
+        tournamentId, roundNumber, roundName, matchSequenceInRound: index + 1, team1Id, team2Id,
+        matchId: await schedule(team1Id, team2Id),
+      }));
     }
-    return names;
   }
 
-  private async generateRoundRobin(
-    manager: any,
-    tournament: Tournament,
-    teams: Team[],
-    venueId: string | null,
-    intervalMinutes: number,
-  ): Promise<TournamentBracket[]> {
-    const bracketRepo = manager.getRepository(TournamentBracket);
-    const matchRepo = manager.getRepository(Match);
-    const created: TournamentBracket[] = [];
-    const baseDate = new Date(tournament.startDate);
-    let matchCounter = 0;
-
-    for (let i = 0; i < teams.length; i++) {
-      for (let j = i + 1; j < teams.length; j++) {
-        matchCounter++;
-        const team1 = teams[i];
-        const team2 = teams[j];
-
-        const matchStartTime = new Date(baseDate.getTime() + matchCounter * intervalMinutes * 60000);
-
-        const match = matchRepo.create({
-          tournamentId: tournament.id,
-          sportType: tournament.sportType,
-          homeTeamId: team1.id,
-          awayTeamId: team2.id,
-          venueId: venueId || null,
-          scheduledStartTime: matchStartTime,
-          matchStatus: MatchStatus.SCHEDULED,
-        });
-        const savedMatch = await matchRepo.save(match);
-        await this.initializeMatchScore(manager, savedMatch.id);
-
-        const bracket = bracketRepo.create({
-          tournamentId: tournament.id,
-          roundNumber: 1,
-          roundName: `Matchday ${matchCounter}`,
-          matchSequenceInRound: matchCounter,
-          team1Id: team1.id,
-          team2Id: team2.id,
-          matchId: savedMatch.id,
-        });
-        const savedBracket = await bracketRepo.save(bracket);
-        created.push(savedBracket);
-      }
+  /** Creates every node from the first round to the final, each linked to the one its winner goes to. */
+  private async createKnockoutNodes(manager: EntityManager, tournamentId: string, firstRoundSize: number, firstRoundNumber: number) {
+    const totalRounds = Math.log2(firstRoundSize) + 1;
+    const names = knockoutRoundNames(totalRounds);
+    const rounds: TournamentBracket[][] = [];
+    for (let round = totalRounds - 1; round >= 0; round -= 1) {
+      const next = rounds[0];
+      const nodes = Array.from({ length: firstRoundSize / 2 ** round }, (_, i) => manager.create(TournamentBracket, {
+        tournamentId,
+        roundNumber: firstRoundNumber + round,
+        roundName: names[round],
+        matchSequenceInRound: i + 1,
+        nextBracketId: next?.[Math.floor(i / 2)].id ?? null,
+      }));
+      rounds.unshift(await manager.save(TournamentBracket, nodes));
     }
-
-    return bracketRepo.find({
-      where: { tournamentId: tournament.id },
-      relations: ['team1', 'team2', 'winner', 'match'],
-    });
+    return rounds;
   }
 
   // =========================================================================
@@ -795,94 +803,35 @@ export class TournamentsService {
     userId: string,
     isAdmin = false,
   ) {
-    const tournament = await this.tournamentRepo.findOne({ where: { id: tournamentId } });
-    if (!tournament) throw new NotFoundException(`Tournament with ID ${tournamentId} not found`);
+    const result = await this.progression.withTournament(tournamentId, async (manager, tournament) => {
+      if (!isAdmin && !sameId(tournament.organizerId, userId)) {
+        throw new ForbiddenException('Only organizer or admin can advance winners');
+      }
+      const node = await manager.findOne(TournamentBracket, { where: { id: bracketId, tournamentId } });
+      if (!node) throw new NotFoundException(`Bracket node ${bracketId} not found`);
+      if (!node.team1Id || !node.team2Id) {
+        throw new BadRequestException('This fixture is still waiting for its teams');
+      }
+      if (![node.team1Id, node.team2Id].some((teamId) => sameId(teamId, winnerTeamId))) {
+        throw new BadRequestException('Winner must be one of the participating teams in this bracket match');
+      }
+      this.progression.assertAcceptsResults(tournament, Boolean(node.winnerId));
 
-    if (!isAdmin && tournament.organizerId !== userId) {
-      throw new ForbiddenException('Only organizer or admin can advance winners');
-    }
-
-    const bracket = await this.bracketRepo.findOne({
-      where: { id: bracketId, tournamentId },
-      relations: ['match'],
+      if (node.matchId) {
+        await manager.update(Match, node.matchId, { matchStatus: MatchStatus.COMPLETED, winnerTeamId });
+      }
+      const outcome = await this.progression.settle(manager, tournament, node, winnerTeamId);
+      return { tournament, outcome, matchId: node.matchId };
     });
 
-    if (!bracket) throw new NotFoundException(`Bracket node ${bracketId} not found`);
-
-    if (bracket.team1Id !== winnerTeamId && bracket.team2Id !== winnerTeamId) {
-      throw new BadRequestException('Winner must be one of the participating teams in this bracket match');
-    }
-
-    return this.dataSource.transaction(async (manager) => {
-      // 1. Set winner on bracket node
-      bracket.winnerId = winnerTeamId;
-      await manager.save(TournamentBracket, bracket);
-
-      // 2. Update Match entity if exists
-      if (bracket.matchId) {
-        const match = await manager.findOne(Match, { where: { id: bracket.matchId } });
-        if (match) {
-          match.matchStatus = MatchStatus.COMPLETED;
-          match.winnerTeamId = winnerTeamId;
-          await manager.save(Match, match);
-        }
-      }
-
-      // 3. Advance to next bracket if exists
-      if (bracket.nextBracketId) {
-        const nextBracket = await manager.findOne(TournamentBracket, {
-          where: { id: bracket.nextBracketId },
-        });
-
-        if (nextBracket) {
-          // If match sequence is odd, goes to team1, else team2
-          if (bracket.matchSequenceInRound % 2 === 1) {
-            nextBracket.team1Id = winnerTeamId;
-          } else {
-            nextBracket.team2Id = winnerTeamId;
-          }
-
-          // If both teams are now present, create scheduled Match for next round!
-          if (nextBracket.team1Id && nextBracket.team2Id && !nextBracket.matchId) {
-            const match = manager.create(Match, {
-              tournamentId: tournament.id,
-              sportType: tournament.sportType,
-              homeTeamId: nextBracket.team1Id,
-              awayTeamId: nextBracket.team2Id,
-              venueId: tournament.venueId,
-              scheduledStartTime: new Date(Date.now() + 24 * 3600000), // Next day default
-              matchStatus: MatchStatus.SCHEDULED,
-            });
-            const savedMatch = await manager.save(Match, match);
-            await this.initializeMatchScore(manager, savedMatch.id);
-            nextBracket.matchId = savedMatch.id;
-          }
-
-          await manager.save(TournamentBracket, nextBracket);
-        }
-      } else {
-        // Final match won! Conclude tournament!
-        tournament.tournamentStatus = TournamentStatus.COMPLETED;
-        await manager.save(Tournament, tournament);
-
-        const championTeam = await manager.findOne(Team, { where: { id: winnerTeamId } });
-        if (championTeam?.managerId) {
-          await this.notifications.create(
-            championTeam.managerId,
-            'Tournament Champions!',
-            `Congratulations! Your team "${championTeam.teamName}" has won the "${tournament.tournamentName}"!`,
-            'SYSTEM',
-          );
-        }
-      }
-
-      return {
-        success: true,
-        message: 'Winner advanced successfully',
-        winnerTeamId,
-        isTournamentCompleted: !bracket.nextBracketId,
-      };
-    });
+    await this.progression.announceChampion(result.tournament, result.outcome);
+    return {
+      success: true,
+      message: 'Winner advanced successfully',
+      winnerTeamId,
+      matchId: result.matchId,
+      isTournamentCompleted: result.outcome.tournamentCompleted,
+    };
   }
 
   async getSchedules(tournamentId: string) {
@@ -927,7 +876,8 @@ export class TournamentsService {
     }
 
     qb.orderBy('report.createdAt', 'DESC');
-    return qb.getMany();
+    const reports = await qb.getMany();
+    return reports.map((report) => ({ ...report, reporter: report.reporter?.toPrivateJSON() }));
   }
 
   async resolveReport(reportId: string, adminId: string, dto: ResolveTournamentReportDto) {

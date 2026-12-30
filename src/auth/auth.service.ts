@@ -6,8 +6,9 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import { compare, hash } from 'bcryptjs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Repository } from 'typeorm';
+import { jwtSecrets } from '../config/jwt-secrets';
 import { User } from '../users/user.entity';
 import { UsersService } from '../users/users.service';
 import { LoginDto, RegisterDto } from './auth.dto';
@@ -23,13 +24,18 @@ export class AuthService {
   async register(dto: RegisterDto) {
     const email = dto.email.toLowerCase();
     if (await this.users.findByEmail(email)) throw new ConflictException('Email is already registered');
-    const user = await this.userRepo.save(this.userRepo.create({
+    const account = this.userRepo.create({
       email,
       passwordHash: await hash(dto.password, 12),
       fullName: dto.displayName,
       city: dto.city ?? null,
       sports: [],
-    }));
+    });
+    const user = await this.userRepo.save(account).catch((error) => {
+      // Two sign-ups with one email can both pass the check above; the unique key decides.
+      if (error?.driverError?.code === 'ER_DUP_ENTRY') throw new ConflictException('Email is already registered');
+      throw error;
+    });
     return this.issue(user);
   }
 
@@ -45,9 +51,7 @@ export class AuthService {
   async refresh(refreshToken: string) {
     let payload: { sub: string };
     try {
-      payload = await this.jwt.verifyAsync(refreshToken, {
-        secret: process.env.JWT_REFRESH_SECRET ?? 'dev-refresh-key-change-this-before-deploying-000000',
-      });
+      payload = await this.jwt.verifyAsync(refreshToken, { secret: jwtSecrets().refresh });
     } catch {
       throw new UnauthorizedException('Invalid or expired refresh token');
     }
@@ -70,11 +74,13 @@ export class AuthService {
     const claims = { sub: user.id, email: user.email, roles: user.roles };
     const accessToken = await this.jwt.signAsync(claims, { expiresIn: '15m' });
     const refreshToken = await this.jwt.signAsync(claims, {
-      secret: process.env.JWT_REFRESH_SECRET ?? 'dev-refresh-key-change-this-before-deploying-000000',
+      secret: jwtSecrets().refresh,
       expiresIn: '30d',
+      // Makes every refresh token unique, so a rotated token cannot equal the one it replaces.
+      jwtid: randomUUID(),
     });
     user.refreshTokenHash = this.digest(refreshToken);
-    await this.userRepo.save(user);
+    await this.userRepo.update(user.id, { refreshTokenHash: user.refreshTokenHash });
     return {
       accessToken,
       refreshToken,

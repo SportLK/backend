@@ -1,8 +1,16 @@
 const mysql = require('mysql2/promise');
 const { createDbConnection } = require('./tidb-connection');
+const { assertDestructiveAllowed } = require('./destructive-guard');
 
 async function cleanSeedData() {
   const conn = await createDbConnection(mysql, 'DB');
+  try {
+    const [[{ name }]] = await conn.query('SELECT DATABASE() AS name');
+    assertDestructiveAllowed(name);
+  } catch (error) {
+    await conn.end();
+    throw error;
+  }
 
   console.log('Cleaning seed data from the configured database...');
   await conn.query('SET FOREIGN_KEY_CHECKS = 0;');
@@ -43,5 +51,8 @@ async function cleanSeedData() {
   await conn.end();
 }
 
-cleanSeedData().catch(console.error);
+cleanSeedData().catch((error) => {
+  console.error(error.message);
+  process.exit(1);
+});
 

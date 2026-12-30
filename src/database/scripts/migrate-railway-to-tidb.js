@@ -1,5 +1,6 @@
 const mysql = require('mysql2/promise');
 const { buildMysql2Config, createDbConnection } = require('./tidb-connection');
+const { assertDestructiveAllowed } = require('./destructive-guard');
 const { ensureTiDbSchema } = require('./init-tidb');
 
 // Parent tables first, then dependent child tables
@@ -173,6 +174,8 @@ async function main() {
 
   console.log(`Source (Railway): ${sourceCfg.uri ? 'URI' : `${sourceCfg.host}:${sourceCfg.port}/${sourceDb}`}`);
   console.log(`Target (TiDB):    ${targetCfg.uri ? 'URI' : `${targetCfg.host}:${targetCfg.port}/${targetDb}`}`);
+
+  if (cleanTarget) assertDestructiveAllowed(targetDb);
 
   const sourceConn = await createDbConnection(mysql, 'SOURCE_DB');
   const targetConn = await createDbConnection(mysql, targetPrefix, { database: undefined });

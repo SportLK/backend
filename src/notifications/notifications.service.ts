@@ -56,31 +56,23 @@ export class NotificationsService {
       whereClause = "account_status = 'ACTIVE' AND base_role = 'PLAYER' AND is_team_manager = 0 AND is_tournament_organizer = 0";
     }
 
-    const recipients: Array<{ id: string }> = await this.dataSource.query(
-      `SELECT id FROM users WHERE ${whereClause}`,
-    );
-
-    if (!recipients.length) {
-      return { sentCount: 0, message: 'No matching active users found for the selected audience.' };
-    }
-
     const rawKind = dto.kind?.toUpperCase();
     const notificationType = rawKind && rawKind in NotificationType
       ? (rawKind as NotificationType)
       : NotificationType.SYSTEM;
 
-    const entities = recipients.map((u) =>
-      this.notifications.create({
-        recipientId: String(u.id),
-        notificationTitle: dto.title.trim(),
-        notificationBody: dto.body.trim(),
-        notificationType,
-        isRead: false,
-      }),
+    // One statement: saving a row per user takes minutes once there are thousands of them.
+    const title = dto.title.trim();
+    const result = await this.dataSource.query(
+      `INSERT INTO notifications (recipient_id, notification_title, notification_body, notification_type, is_read)
+       SELECT id, ?, ?, ?, 0 FROM users WHERE ${whereClause}`,
+      [title, dto.body.trim(), notificationType],
     );
-
-    await this.notifications.save(entities);
-    return { sentCount: entities.length, audience, title: dto.title.trim() };
+    const sentCount = Number(result.affectedRows ?? 0);
+    if (!sentCount) {
+      return { sentCount: 0, message: 'No matching active users found for the selected audience.' };
+    }
+    return { sentCount, audience, title };
   }
 
   create(userId: string, title: string, body: string, kind = 'SYSTEM') {

@@ -11,8 +11,10 @@ import {
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
+import { MatchesGateway } from '../matches/matches.gateway';
+import { NotInProductionGuard } from '../common/production.guard';
 import { TournamentsService } from './tournaments.service';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { JwtAuthGuard, OptionalJwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
 import { AuthUser } from '../common/auth.types';
 import { Roles } from '../common/roles.decorator';
@@ -30,7 +32,10 @@ import {
 
 @Controller('tournaments')
 export class TournamentsController {
-  constructor(private readonly tournamentsService: TournamentsService) {}
+  constructor(
+    private readonly tournamentsService: TournamentsService,
+    private readonly matchesGateway: MatchesGateway,
+  ) {}
 
   // =========================================================================
   // 1. TOURNAMENT CRUD & SEARCH
@@ -63,6 +68,8 @@ export class TournamentsController {
   }
 
   @Post('seed-demo')
+  @UseGuards(JwtAuthGuard, RolesGuard, NotInProductionGuard)
+  @Roles('admin')
   @HttpCode(HttpStatus.OK)
   seedDemoData() {
     return this.tournamentsService.seedDemoData();
@@ -109,8 +116,9 @@ export class TournamentsController {
   }
 
   @Get(':id/registrations')
-  listRegistrations(@Param('id') id: string) {
-    return this.tournamentsService.listRegistrations(id);
+  @UseGuards(OptionalJwtAuthGuard)
+  listRegistrations(@Param('id') id: string, @CurrentUser() viewer?: AuthUser) {
+    return this.tournamentsService.listRegistrations(id, viewer);
   }
 
   @Patch(':id/registrations/:regId')
@@ -149,14 +157,16 @@ export class TournamentsController {
   @Patch(':id/bracket/:bracketId/winner')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('organizer', 'admin')
-  advanceMatchWinner(
+  async advanceMatchWinner(
     @Param('id') id: string,
     @Param('bracketId') bracketId: string,
     @CurrentUser() user: AuthUser,
     @Body() dto: UpdateBracketMatchDto,
   ) {
     const isAdmin = user.roles.includes('admin');
-    return this.tournamentsService.advanceMatchWinner(id, bracketId, dto.winnerTeamId, user.id, isAdmin);
+    const result = await this.tournamentsService.advanceMatchWinner(id, bracketId, dto.winnerTeamId, user.id, isAdmin);
+    if (result.matchId) await this.matchesGateway.broadcastMatch(result.matchId);
+    return result;
   }
 
   @Get(':id/schedules')

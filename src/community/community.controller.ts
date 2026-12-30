@@ -1,4 +1,4 @@
-﻿import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
 import { AuthUser } from '../common/auth.types';
 import { CurrentUser } from '../common/current-user.decorator';
 import { Roles } from '../common/roles.decorator';
@@ -36,8 +36,8 @@ export class CommunityController {
   @Post('community/posts/:id/like') toggleLike(@Param('id') id: string, @CurrentUser() user: AuthUser) {
     return this.community.toggleLike(id, user.id);
   }
-  @Get('community/posts/:id/comments') listComments(@Param('id') id: string) {
-    return this.community.listComments(id);
+  @Get('community/posts/:id/comments') listComments(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+    return this.community.listComments(id, user.roles.includes('admin'));
   }
   @Post('community/posts/:id/comments') comment(
     @Param('id') id: string,

@@ -1,8 +1,9 @@
-﻿import {
+import {
   IsEnum,
   IsOptional,
   IsString,
   IsObject,
+  MaxLength,
 } from 'class-validator';
 import { MatchStatus } from '../../database/entities/match.entity';
 
@@ -18,10 +19,12 @@ export class UpdateMatchStatusDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   homeTeamScoreDisplay?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   awayTeamScoreDisplay?: string;
 
   @IsOptional()

@@ -1,4 +1,4 @@
-﻿import { IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
 
 export class SuspendTeamDto {
   @IsNotEmpty()
@@ -7,6 +7,7 @@ export class SuspendTeamDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(50)
   duration?: string;
 
   @IsOptional()
@@ -15,5 +16,5 @@ export class SuspendTeamDto {
 
   @IsOptional()
   @IsString()
-  adminId?: string;
+  adminName?: string;
 }

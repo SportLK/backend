@@ -16,6 +16,7 @@ import { VenueBooking } from './venue-booking.entity';
 import { Payment } from './payment.entity';
 import { Notification } from './notification.entity';
 import { SportLKRole } from '../../common/auth.types';
+import { toPublicUser } from '../../common/public-user';
 
 export enum BaseRole {
   PLAYER = 'PLAYER',
@@ -121,7 +122,13 @@ export class User {
     this.fullName = val;
   }
 
+  /** What anyone may see. Contact and account fields need an explicit toPrivateJSON(). */
   toJSON() {
+    return toPublicUser(this);
+  }
+
+  /** For the user themselves, an admin, or a manager looking at their own squad. */
+  toPrivateJSON() {
     return {
       id: this.id,
       email: this.email,

@@ -1,3 +1,4 @@
+import { IsMediaSource } from '../../common/validators';
 import { IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
 
 export class RegisterTeamDto {
@@ -6,7 +7,7 @@ export class RegisterTeamDto {
   teamId: string;
 
   @IsOptional()
-  @IsString()
+  @IsMediaSource({ pdf: true })
   receiptImageUrl?: string;
 
   @IsOptional()

@@ -1,8 +1,12 @@
-﻿import {
+import {
   Controller,
   Get,
   Param,
+  UseGuards,
 } from '@nestjs/common';
+import { OptionalJwtAuthGuard } from '../auth/jwt-auth.guard';
+import { AuthUser } from '../common/auth.types';
+import { CurrentUser } from '../common/current-user.decorator';
 import { StatisticsService } from './statistics.service';
 
 @Controller('statistics')
@@ -11,11 +15,12 @@ export class StatisticsController {
 
   /**
    * GET /api/v1/statistics/overview
-   * Platform overview KPIs for Next.js Admin Dashboard (FR-30, UC-17)
+   * Platform totals for the mobile statistics screen; the admin dashboard also gets the moderation queue (FR-30, UC-17)
    */
   @Get('overview')
-  getOverview() {
-    return this.statisticsService.getOverview();
+  @UseGuards(OptionalJwtAuthGuard)
+  getOverview(@CurrentUser() viewer?: AuthUser) {
+    return this.statisticsService.getOverview(Boolean(viewer?.roles.includes('admin')));
   }
 
   /**

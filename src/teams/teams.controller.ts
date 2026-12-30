@@ -20,7 +20,8 @@ import { UpdateMemberRoleDto } from './dto/update-member-role.dto';
 import { CreateInvitationDto } from './dto/create-invitation.dto';
 import { CreateJoinRequestDto } from './dto/create-join-request.dto';
 import { SportType } from '../database/entities/user-sports-interest.entity';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { NotInProductionGuard } from '../common/production.guard';
+import { JwtAuthGuard, OptionalJwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../common/roles.guard';
 import { Roles } from '../common/roles.decorator';
 import { CurrentUser } from '../common/current-user.decorator';
@@ -54,7 +55,8 @@ export class TeamsController {
   }
 
   @Get('players')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('team_manager', 'admin')
   searchRegisteredPlayers(@Query('search') search?: string) {
     return this.teamsService.searchRegisteredPlayers(search ?? '');
   }
@@ -63,12 +65,13 @@ export class TeamsController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('team_manager')
   findMyTeams(@CurrentUser() user: AuthUser) {
-    return this.teamsService.findTeamsByManager(user.id);
+    return this.teamsService.findTeamsByManager(user.id, user);
   }
 
   @Get('manager/:managerId')
-  findTeamsByManager(@Param('managerId') managerId: string) {
-    return this.teamsService.findTeamsByManager(managerId);
+  @UseGuards(OptionalJwtAuthGuard)
+  findTeamsByManager(@Param('managerId') managerId: string, @CurrentUser() viewer?: AuthUser) {
+    return this.teamsService.findTeamsByManager(managerId, viewer);
   }
 
   @Get('invitations/mine')
@@ -92,7 +95,7 @@ export class TeamsController {
   }
 
   @Post('seed')
-  @UseGuards(JwtAuthGuard, RolesGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, NotInProductionGuard)
   @Roles('admin')
   @HttpCode(HttpStatus.OK)
   seedDemoData() {
@@ -100,8 +103,9 @@ export class TeamsController {
   }
 
   @Get(':id')
-  findTeamById(@Param('id') id: string) {
-    return this.teamsService.findTeamById(id);
+  @UseGuards(OptionalJwtAuthGuard)
+  findTeamById(@Param('id') id: string, @CurrentUser() viewer?: AuthUser) {
+    return this.teamsService.findTeamById(id, viewer);
   }
 
   @Post(':id/reports')
@@ -124,8 +128,9 @@ export class TeamsController {
   // =========================================================================
 
   @Get(':id/members')
-  getTeamMembers(@Param('id') teamId: string) {
-    return this.teamsService.getTeamMembers(teamId);
+  @UseGuards(OptionalJwtAuthGuard)
+  getTeamMembers(@Param('id') teamId: string, @CurrentUser() viewer?: AuthUser) {
+    return this.teamsService.getTeamMembers(teamId, viewer);
   }
 
   @Post(':id/members')

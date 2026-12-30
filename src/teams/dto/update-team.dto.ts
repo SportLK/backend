@@ -1,4 +1,5 @@
-﻿import { IsEnum, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsMediaSource } from '../../common/validators';
 import { TeamStatus } from '../../database/entities/team.entity';
 
 export class UpdateTeamDto {
@@ -17,10 +18,11 @@ export class UpdateTeamDto {
   primaryLocationCity?: string;
 
   @IsOptional()
-  @IsString()
+  @IsMediaSource()
   logoUrl?: string;
 
+  /** Suspension is an admin decision, so a manager can only activate or deactivate a team. */
   @IsOptional()
-  @IsEnum(TeamStatus)
-  status?: TeamStatus;
+  @IsIn([TeamStatus.ACTIVE, TeamStatus.INACTIVE])
+  status?: TeamStatus.ACTIVE | TeamStatus.INACTIVE;
 }

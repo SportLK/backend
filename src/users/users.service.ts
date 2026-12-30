@@ -63,7 +63,8 @@ export class UsersService implements OnModuleInit {
   }
 
   async list() {
-    return this.users.find({ order: { createdAt: 'DESC' } });
+    const users = await this.users.find({ order: { createdAt: 'DESC' } });
+    return users.map((user) => user.toPrivateJSON());
   }
 
   async updateProfile(id: string, dto: UpdateProfileDto) {
@@ -91,8 +92,9 @@ export class UsersService implements OnModuleInit {
   async updateStatus(id: string, status: 'active' | 'suspended' | 'disabled') {
     const user = await this.findById(id);
     if (!user) throw new NotFoundException('User not found');
+    if (user.baseRole === BaseRole.ADMIN) throw new ForbiddenException('Admin accounts cannot be suspended or disabled here');
     user.status = status;
     if (status !== 'active') user.refreshTokenHash = null;
-    return this.users.save(user);
+    return (await this.users.save(user)).toPrivateJSON();
   }
 }

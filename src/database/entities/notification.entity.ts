@@ -48,6 +48,20 @@ export class Notification {
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 
+  /** The apps read title, body, kind and readAt, which are getters and would not be serialised. */
+  toJSON() {
+    return {
+      id: this.id,
+      userId: this.recipientId,
+      title: this.notificationTitle,
+      body: this.notificationBody,
+      kind: this.notificationType,
+      isRead: Boolean(this.isRead),
+      readAt: this.readAt,
+      createdAt: this.createdAt,
+    };
+  }
+
   // Compatibility getters/setters
   get userId(): string {
     return this.recipientId;
