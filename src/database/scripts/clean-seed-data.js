@@ -42,8 +42,8 @@ async function cleanSeedData() {
   await conn.query('TRUNCATE TABLE reports;');
   await conn.query('TRUNCATE TABLE payments;');
   await conn.query('TRUNCATE TABLE user_sports_interests;');
-  // Delete all users except the admin
-  await conn.query("DELETE FROM users WHERE email != 'admin@sportlk.com';");
+  // Every admin account stays
+  await conn.query("DELETE FROM users WHERE base_role <> 'ADMIN';");
   await conn.query('SET FOREIGN_KEY_CHECKS = 1;');
 
   const [users] = await conn.query('SELECT id, email, full_name, base_role FROM users;');

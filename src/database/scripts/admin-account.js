@@ -48,7 +48,8 @@ function createPrompt(input = process.stdin, output = process.stdout) {
 function passwordProblem(password, email) {
   if (password.length < MIN_PASSWORD) return `Use at least ${MIN_PASSWORD} characters.`;
   if (Buffer.byteLength(password) > 72) return 'Use at most 72 bytes; bcrypt ignores the rest.';
-  if (password.toLowerCase().includes(email.split('@')[0])) return 'The password must not contain the email name.';
+  const name = email.split('@')[0];
+  if (name.length >= 4 && password.toLowerCase().includes(name)) return 'The password must not contain the email name.';
   return null;
 }
 

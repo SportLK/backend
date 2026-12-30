@@ -43,6 +43,6 @@ export function applyTestEnv(): void {
     PASSWORD_RESET_URL: 'http://localhost:3001/reset-password',
     CORS_ORIGIN: 'http://localhost:3001,https://admin.example.com,https://sportlk-admin-*.vercel.app',
     TRUST_PROXY: '',
-    AUTH_RATE_LIMIT: process.env.AUTH_RATE_LIMIT ?? '10',
+    AUTH_RATE_LIMIT: '10',
   });
 }

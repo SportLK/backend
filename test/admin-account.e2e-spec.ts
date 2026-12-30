@@ -70,8 +70,10 @@ describe('admin account command', () => {
     const duplicate = await run('create', [FIRST.email, FIRST.password, ...details(FIRST.email, FIRST.password)]);
     expect(duplicate).toMatchObject({ code: 1, output: expect.stringContaining('already uses') });
     expect(await admins()).toHaveLength(1);
+    // A name as short as "jo" appears in many good passwords, so it is not held against them.
+    expect((await run('create', [FIRST.email, FIRST.password, ...details('jo@example.com', 'Major-Secret-42')])).code).toBe(0);
     expect((await run('create', [FIRST.email, FIRST.password, ...details('second@example.com', 'Another-Secret-42')])).code).toBe(0);
-    expect((await admins()).map((a: any) => a.email)).toEqual([FIRST.email, 'second@example.com']);
+    expect((await admins()).map((a: any) => a.email)).toEqual([FIRST.email, 'jo@example.com', 'second@example.com']);
   });
 
   it('creates one admin when two first runs happen together', async () => {
