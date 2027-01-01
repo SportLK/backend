@@ -7,3 +7,6 @@ dist/
 !.env.example
 
 deploy/ecs.env
+
+# Vercel CLI: the linked project and pulled settings
+.vercel

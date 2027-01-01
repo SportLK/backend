@@ -8,7 +8,7 @@ const { assertDestructiveAllowed } = require('../database/scripts/destructive-gu
 describe('configuration', () => {
   const original = { ...process.env };
   const set = (values: Record<string, string>) => {
-    for (const key of Object.keys(process.env)) if (/^(DB_|DATABASE_URL|CORS_|NODE_ENV)/.test(key)) delete process.env[key];
+    for (const key of Object.keys(process.env)) if (/^(DB_|DATABASE_URL|CORS_|NODE_ENV|VERCEL)/.test(key)) delete process.env[key];
     Object.assign(process.env, values);
   };
   afterAll(() => { process.env = original; });
@@ -27,6 +27,16 @@ describe('configuration', () => {
     expect(config.port).toBe(4000);
     expect(config.ssl).toMatchObject({ minVersion: 'TLSv1.2', rejectUnauthorized: true });
     expect(config.synchronize).toBe(false);
+  });
+
+  it('keeps the connection pool small and short-lived on Vercel', () => {
+    const pool = () => (buildDatabaseConfig() as any).extra;
+    set({ DB_HOST: 'gateway01.example.prod.aws.tidbcloud.com', VERCEL: '1' });
+    expect(pool()).toMatchObject({ connectionLimit: 5, maxIdle: 2, idleTimeout: 5000 });
+    set({ DB_HOST: 'gateway01.example.prod.aws.tidbcloud.com', VERCEL: '1', DB_POOL_SIZE: '3' });
+    expect(pool().connectionLimit).toBe(3);
+    set({ DB_HOST: 'gateway01.example.prod.aws.tidbcloud.com' });
+    expect(pool()).toMatchObject({ connectionLimit: 10, idleTimeout: 20000 });
   });
 
   it('never synchronises in production', () => {

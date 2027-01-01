@@ -26,7 +26,7 @@ SportLK brings players, teams, event organizers, and spectators together to disc
 
 ### Requirements
 
-- Node.js 20 or later and npm
+- Node.js 22 or 24 and npm
 - A MySQL 8 or TiDB database for development. Do not develop against the production database.
 
 ```bash
@@ -108,9 +108,30 @@ A team that has results or is in a running tournament cannot be deleted, only su
 
 `DB_TIMEZONE=Z` makes the API always use UTC. Use it for every new database. Before setting it on a database that already has data, check whether match times were saved from a computer that was not on UTC: those rows would shift and need converting first.
 
-## ☁️ Deployment
+## ☁️ Deploy to Vercel
 
-The API keeps WebSocket connections open, so host it on a service that runs a long-lived Node process (Render, Railway, Fly or a server), not on Vercel functions.
+Vercel detects `src/main.ts` and runs the whole API as one function. `vercel.json` places it in Tokyo (`hnd1`), next to the TiDB Cloud cluster; change `regions` if the database moves.
+
+| Variable | Value |
+| --- | --- |
+| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | From TiDB Cloud → Connect |
+| `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET` | Two different random values of 32 characters or more |
+| `CORS_ORIGIN` | The admin site's address, for example `https://<admin>.vercel.app` |
+| `DB_TIMEZONE` | `Z` |
+| `PASSWORD_RESET_URL` | `https://<admin>/reset-password` |
+| `EMAIL_FROM`, `BREVO_API_KEY` | Only when password reset emails are used |
+
+`NODE_ENV`, TLS, `TRUST_PROXY` and a small connection pool are set automatically there. Do not set `PORT`. With Vercel's standard protection the production address is public; preview addresses ask for a Vercel login, so point the apps at production.
+
+Deploy with `npx vercel deploy --prod`, then check `/health` (the process) and `/api/v1/health/ready` (the database).
+
+What is different from a server that always runs:
+
+- An open WebSocket keeps the function running and uses the free plan's memory allowance, and it is closed after 5 minutes. Both apps reconnect, and close theirs when it is not needed.
+- Vercel may run several instances. A live update reaches the clients of one instance; the others catch up within 20–30 seconds. The login limit is counted per instance.
+- The first request after a quiet period takes longer.
+
+## 🖥️ Deploy to a server
 
 1. Install with `npm ci`, build with `npm run build`, start with `npm run start:prod`.
 2. Set `NODE_ENV=production`, the `DB_*` values, both JWT secrets, `CORS_ORIGIN` (the admin site's address) and `TRUST_PROXY`. The API refuses to start in production without its secrets.

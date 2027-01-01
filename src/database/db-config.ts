@@ -1,6 +1,9 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { TypeOrmModuleOptions } from '@nestjs/typeorm';
+import { attachDatabasePool } from '@vercel/functions';
+import type { Pool } from 'mysql2';
+import { DataSource, type DataSourceOptions } from 'typeorm';
 import { ALL_ENTITIES } from './entities';
 
 function resolveSslCertificate(caInput?: string): string | undefined {
@@ -39,6 +42,9 @@ export function buildDatabaseConfig(): TypeOrmModuleOptions {
   const sslEnabled =
     process.env.DB_SSL === 'true' ||
     (isTiDbCloud && process.env.DB_SSL !== 'false');
+
+  // Several instances can run side by side on Vercel, each with its own pool, so each one stays small.
+  const onVercel = Boolean(process.env.VERCEL);
 
   const ca = resolveSslCertificate(process.env.DB_SSL_CA);
   const rejectUnauthorized =
@@ -85,9 +91,22 @@ export function buildDatabaseConfig(): TypeOrmModuleOptions {
       enableKeepAlive: true,
       keepAliveInitialDelay: 10000,
       waitForConnections: true,
-      connectionLimit: Number(process.env.DB_POOL_SIZE ?? 10),
-      maxIdle: Number(process.env.DB_POOL_MAX_IDLE ?? (isTiDbCloud ? 2 : 5)),
-      idleTimeout: Number(process.env.DB_POOL_IDLE_TIMEOUT_MS ?? (isTiDbCloud ? 20000 : 60000)),
+      connectionLimit: Number(process.env.DB_POOL_SIZE || (onVercel ? 5 : 10)),
+      maxIdle: Number(process.env.DB_POOL_MAX_IDLE || (isTiDbCloud ? 2 : 5)),
+      idleTimeout: Number(process.env.DB_POOL_IDLE_TIMEOUT_MS || (onVercel ? 5000 : isTiDbCloud ? 20000 : 60000)),
     },
   };
+}
+
+/** Connects, and on Vercel closes idle connections before an instance is paused between requests. */
+export async function connectDatabase(options?: DataSourceOptions): Promise<DataSource> {
+  const dataSource = await new DataSource(options as DataSourceOptions).initialize();
+  if (process.env.VERCEL) {
+    const { pool } = dataSource.driver as unknown as { pool: Pool };
+    // The helper keeps the instance running for this long after a request, and for a minute if it finds no value.
+    const { config } = pool as unknown as { config: { idleTimeout: number; connectionConfig: { idleTimeout?: number } } };
+    config.connectionConfig.idleTimeout = config.idleTimeout;
+    attachDatabasePool(pool);
+  }
+  return dataSource;
 }

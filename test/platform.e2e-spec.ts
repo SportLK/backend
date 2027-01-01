@@ -1,4 +1,5 @@
 import { io } from 'socket.io-client';
+import * as request from 'supertest';
 import { TestApp, unique } from './support/app';
 
 describe('venues, community, moderation and platform', () => {
@@ -144,6 +145,8 @@ describe('venues, community, moderation and platform', () => {
 
   it('sends security headers and reports database readiness', async () => {
     const live = await t.api('get', '/health');
+    const short = await request(t.url).get('/health').expect(200);
+    expect(short.body).toEqual({ ...live.body, timestamp: expect.any(String) });
     expect(live.body.status).toBe('UP');
     expect(live.headers['x-content-type-options']).toBe('nosniff');
     expect(live.headers['x-powered-by']).toBeUndefined();

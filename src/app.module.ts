@@ -4,7 +4,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { jwtSecrets } from './config/jwt-secrets';
-import { buildDatabaseConfig } from './database/db-config';
+import { buildDatabaseConfig, connectDatabase } from './database/db-config';
 import { MatchesModule } from './matches/matches.module';
 import { StatisticsModule } from './statistics/statistics.module';
 import { TeamsModule } from './teams/teams.module';
@@ -30,6 +30,7 @@ import { TournamentsModule } from './tournaments/tournaments.module';
     }),
     TypeOrmModule.forRootAsync({
       useFactory: () => buildDatabaseConfig(),
+      dataSourceFactory: connectDatabase,
     }),
     UsersModule,
     CommonModule,

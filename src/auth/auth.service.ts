@@ -9,6 +9,7 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import { SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2';
 import { InjectRepository } from '@nestjs/typeorm';
+import { waitUntil } from '@vercel/functions';
 import { compare, hash } from 'bcryptjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { IsNull, Repository } from 'typeorm';
@@ -67,9 +68,10 @@ export class AuthService {
     const email = rawEmail.toLowerCase().trim();
     const user = await this.users.findByEmail(email);
     if (user?.status === 'active') {
-      this.deliverReset(user.email).catch((error) => {
+      // Vercel pauses an instance once it has answered, unless it is told that work is still running.
+      waitUntil(this.deliverReset(user.email).catch((error) => {
         this.logger.error(`Password reset could not be delivered: ${error instanceof Error ? error.message : 'unknown error'}`);
-      });
+      }));
     }
     return { message: 'If an account exists for that email, a reset link will be sent.' };
   }
