@@ -115,7 +115,7 @@ export class AuthService {
     const from = process.env.EMAIL_FROM;
     const provider = (process.env.EMAIL_PROVIDER || (apiKey ? 'brevo' : 'ses')).toLowerCase();
     const resetPage = process.env.PASSWORD_RESET_URL?.trim()
-      || (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:3001/reset-password');
+      || (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:3002/reset-password');
     const missing = !from ? 'EMAIL_FROM' : provider === 'brevo' && !apiKey ? 'BREVO_API_KEY' : !resetPage ? 'PASSWORD_RESET_URL' : '';
     if (!from || missing) {
       this.logger.error(`Password reset is not configured: ${missing} is missing.`);
