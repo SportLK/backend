@@ -37,11 +37,53 @@ describe('tournaments and brackets', () => {
     [{ maxParticipatingTeams: 1 }],
     [{ tournamentFormat: 'GROUP_AND_KNOCKOUT', maxParticipatingTeams: 4 }],
     [{ registrationFee: -1 }],
+    [{ startTime: '25:00' }],
+    [{ startTime: '9am' }],
   ])('rejects the invalid configuration %j', async (overrides) => {
     const res = await t.api('post', '/tournaments', organizer.token).send({
       tournamentName: 'Broken Cup', sportType: 'FUTSAL', startDate: '2030-01-10', endDate: '2030-01-20', ...overrides,
     });
     expect(res.status).toBe(400);
+  });
+
+  it('publishes an organizer\'s tournament at once, with every detail', async () => {
+    const details = { description: 'Night league', city: 'Galle', startTime: '18:30', bannerImageUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==' };
+    const { id } = await t.tournament(organizer, details);
+    const listed = (await t.api('get', `/tournaments?organizerId=${organizer.id}&search=Galle`)).body;
+    expect(listed).toEqual([expect.objectContaining({ id, tournamentStatus: 'OPEN_FOR_REGISTRATION', ...details })]);
+    const entry = await t.api('post', `/tournaments/${id}/register`, manager.token).send({ teamId: (await t.team(manager)).id });
+    expect([entry.status, entry.body.registrationStatus]).toEqual([201, 'CONFIRMED']);
+
+    const edited = await t.api('patch', `/tournaments/${id}`, organizer.token).send({ tournamentName: 'Renamed Cup', startTime: null });
+    expect(edited.body).toMatchObject({ tournamentName: 'Renamed Cup', startTime: null, description: 'Night league' });
+    await t.api('delete', `/tournaments/${id}`, organizer.token).expect(200);
+    expect((await t.api('get', `/tournaments/${id}`)).status).toBe(404);
+  });
+
+  it('lets only organizers create tournaments, while an admin can delete any', async () => {
+    const [player, admin] = await Promise.all([t.register(), t.admin()]);
+    const body = { tournamentName: 'Not Yours', sportType: 'FUTSAL', startDate: '2030-01-10', endDate: '2030-01-20' };
+    expect((await t.api('post', '/tournaments').send(body)).status).toBe(401);
+    for (const other of [manager, player, admin]) {
+      expect((await t.api('post', '/tournaments', other.token).send(body)).status).toBe(403);
+    }
+    expect((await t.api('post', '/admin/tournaments', admin.token).send(body)).status).toBe(404);
+
+    const { id } = await t.tournament(organizer);
+    expect((await t.api('patch', `/tournaments/${id}`, admin.token).send({ tournamentName: 'Admin edit' })).status).toBe(403);
+    const find = async (path: string, token?: string) =>
+      (await t.api('get', path, token)).body.find((item: any) => item.id === id);
+    expect((await find('/admin/tournaments', admin.token)).organizer.email).toBe(organizer.email);
+    expect((await find('/tournaments')).organizer.email).toBeUndefined();
+    await t.api('delete', `/admin/tournaments/${id}`, admin.token).expect(200);
+    expect((await t.api('get', `/tournaments/${id}`)).status).toBe(404);
+  });
+
+  it('starts the first fixture at the start time, in Sri Lanka time', async () => {
+    const { id } = await t.filledTournament(organizer, manager, 2, { startTime: '18:30' });
+    await generate(id).expect(201);
+    const [match] = (await t.api('get', `/tournaments/${id}/schedules`)).body;
+    expect(match.scheduledStartTime).toBe('2030-01-10T13:00:00.000Z');
   });
 
   it('finds tournaments by city as well as by name', async () => {

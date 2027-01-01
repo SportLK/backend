@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomUUID } from 'node:crypto';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, Not, Repository } from 'typeorm';
 import { Team, TeamStatus } from '../database/entities/team.entity';
 import { TeamMember, TeamMemberRole } from '../database/entities/team-member.entity';
 import {
@@ -18,7 +18,9 @@ import {
 import { TeamReport, TeamReportReason, TeamReportStatus } from '../database/entities/team-report.entity';
 import { User, BaseRole, ActiveWorkspace } from '../database/entities/user.entity';
 import { SportType } from '../database/entities/user-sports-interest.entity';
-import { Match } from '../database/entities/match.entity';
+import { Match, MatchStatus } from '../database/entities/match.entity';
+import { TournamentRegistration } from '../database/entities/tournament-registration.entity';
+import { TournamentStatus } from '../database/entities/tournament.entity';
 
 import { CreateTeamDto } from './dto/create-team.dto';
 import { UpdateTeamDto } from './dto/update-team.dto';
@@ -106,7 +108,6 @@ export class TeamsService {
         memberRole: TeamMemberRole.CAPTAIN,
         jerseyNumber: 1,
       }));
-      if (!manager.isTeamManager) await tx.update(User, manager.id, { isTeamManager: true });
       return saved;
     });
 
@@ -683,6 +684,7 @@ export class TeamsService {
       matchesPlayed: matchStats.get(team.id)?.matchesPlayed ?? 0,
       winsCount: matchStats.get(team.id)?.winsCount ?? 0,
       bio: team.teamBio || '',
+      logoUrl: team.logoUrl || null,
       initials: team.teamName
         ? team.teamName
             .split(' ')
@@ -756,6 +758,7 @@ export class TeamsService {
       matchesPlayed: matchStats.get(team.id)?.matchesPlayed ?? 0,
       winsCount: matchStats.get(team.id)?.winsCount ?? 0,
       bio: team.teamBio || '',
+      logoUrl: team.logoUrl || null,
       initials: team.teamName
         ? team.teamName
             .split(' ')
@@ -856,6 +859,49 @@ export class TeamsService {
 
     await this.teamRepository.save(team);
     return this.getAdminTeamDetail(id);
+  }
+
+  /**
+   * Removes a team with its squad, invitations, registrations and fixtures not yet played.
+   * A team with results, or one in a running tournament, is refused: deleting it would take
+   * the opponents' results or break the bracket. An admin can suspend it instead.
+   */
+  async deleteTeam(id: string): Promise<{ success: boolean; message: string }> {
+    const { team, organizers } = await this.dataSource.transaction(async (tx) => {
+      const team = await tx.findOne(Team, { where: { id }, lock: { mode: 'pessimistic_write' } });
+      if (!team) throw new NotFoundException(`Team with ID ${id} not found`);
+
+      const started = In([MatchStatus.LIVE, MatchStatus.COMPLETED]);
+      if (await tx.exists(Match, { where: [{ homeTeamId: id, matchStatus: started }, { awayTeamId: id, matchStatus: started }] })) {
+        throw new ConflictException('This team has match results, which also belong to its opponents. Suspend the team instead');
+      }
+
+      const entries = await tx.find(TournamentRegistration, { where: { teamId: id }, relations: ['tournament'] });
+      const running = entries.find((entry) => entry.tournament.tournamentStatus === TournamentStatus.ONGOING);
+      if (running) {
+        throw new ConflictException(`This team is playing in "${running.tournament.tournamentName}". Suspend the team instead`);
+      }
+
+      const unplayed = Not(started);
+      await tx.delete(Match, { homeTeamId: id, matchStatus: unplayed });
+      await tx.delete(Match, { awayTeamId: id, matchStatus: unplayed });
+      await tx.delete(Team, id);
+      const open = entries.filter((entry) =>
+        [TournamentStatus.OPEN_FOR_REGISTRATION, TournamentStatus.REGISTRATION_CLOSED].includes(entry.tournament.tournamentStatus));
+      return { team, organizers: open.map((entry) => entry.tournament) };
+    });
+
+    // A notification failure must not undo or hide a completed deletion.
+    await Promise.all([
+      this.notifications.create(team.managerId, 'Team removed', `An admin removed your team "${team.teamName}" from SportLK.`, 'SYSTEM'),
+      ...organizers.map((tournament) => this.notifications.create(
+        tournament.organizerId,
+        'Team removed from your tournament',
+        `"${team.teamName}" was removed from SportLK by an admin and no longer takes part in "${tournament.tournamentName}".`,
+        'SYSTEM',
+      )),
+    ].map((sent) => sent.catch(() => undefined)));
+    return { success: true, message: `Team "${team.teamName}" deleted` };
   }
 
   async getTeamReports(status?: TeamReportStatus): Promise<any[]> {

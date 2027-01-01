@@ -22,7 +22,6 @@ import { ResolveTeamReportDto } from './dto/resolve-team-report.dto';
 import { SportType } from '../database/entities/user-sports-interest.entity';
 import { TeamStatus } from '../database/entities/team.entity';
 import { TeamReportStatus } from '../database/entities/team-report.entity';
-import { CreateTeamDto } from './dto/create-team.dto';
 import { CreateJoinRequestDto } from './dto/create-join-request.dto';
 import { CreateAdminTeamReportDto } from './dto/create-admin-team-report.dto';
 
@@ -44,12 +43,6 @@ export class AdminTeamsController {
     @Query('search') search?: string,
   ) {
     return this.teamsService.getAdminTeams({ sportType, status, city, search });
-  }
-
-  @Post()
-  @HttpCode(HttpStatus.CREATED)
-  createTeam(@Body() dto: CreateTeamDto) {
-    return this.teamsService.createTeam(dto);
   }
 
   @Get('players')
@@ -114,6 +107,12 @@ export class AdminTeamsController {
   @Get(':id')
   getAdminTeamDetail(@Param('id') id: string) {
     return this.teamsService.getAdminTeamDetail(id);
+  }
+
+  @Delete(':id')
+  @HttpCode(HttpStatus.OK)
+  deleteTeam(@Param('id') id: string) {
+    return this.teamsService.deleteTeam(id);
   }
 
   // =========================================================================

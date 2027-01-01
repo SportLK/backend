@@ -79,6 +79,12 @@ async function ensureTiDbSchema(conn, databaseName) {
     );
   }
 
+  const [startTime] = await conn.query(
+    `SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'tournaments' AND COLUMN_NAME = 'start_time'`,
+    [databaseName],
+  );
+  if (!startTime.length) await conn.query('ALTER TABLE tournaments ADD COLUMN start_time TIME NULL AFTER start_date');
+
   await ensureIndexes(conn, databaseName);
 
   const [tables] = await conn.query('SHOW TABLES;');

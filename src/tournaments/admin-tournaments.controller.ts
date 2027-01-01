@@ -36,8 +36,9 @@ export class AdminTournamentsController {
   // =========================================================================
 
   @Get()
-  getAllTournaments(@Query() query: QueryTournamentsDto) {
-    return this.tournamentsService.findAll(query);
+  async getAllTournaments(@Query() query: QueryTournamentsDto) {
+    const tournaments = await this.tournamentsService.findAll(query);
+    return tournaments.map((tournament) => ({ ...tournament, organizer: tournament.organizer?.toPrivateJSON() }));
   }
 
   @Patch(':id/suspend')

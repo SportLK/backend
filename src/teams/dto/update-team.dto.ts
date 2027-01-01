@@ -1,5 +1,5 @@
 import { IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
-import { IsMediaSource } from '../../common/validators';
+import { IsMediaSource, MAX_IMAGE_SOURCE_LENGTH } from '../../common/validators';
 import { TeamStatus } from '../../database/entities/team.entity';
 
 export class UpdateTeamDto {
@@ -19,6 +19,7 @@ export class UpdateTeamDto {
 
   @IsOptional()
   @IsMediaSource()
+  @MaxLength(MAX_IMAGE_SOURCE_LENGTH, { message: 'The logo is too large. Choose a smaller image' })
   logoUrl?: string;
 
   /** Suspension is an admin decision, so a manager can only activate or deactivate a team. */

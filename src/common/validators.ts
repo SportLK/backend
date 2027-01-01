@@ -26,6 +26,12 @@ export function IsCalendarDate(options?: ValidationOptions): PropertyDecorator {
   };
 }
 
+/** A time of day as HH:MM on the 24-hour clock. */
+export const TIME_OF_DAY = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Logos and banners are kept in TEXT columns, which hold 65,535 bytes. */
+export const MAX_IMAGE_SOURCE_LENGTH = 65_000;
+
 const INLINE_IMAGE = /^data:image\/(png|jpe?g|webp|gif|heic|heif);base64,[A-Za-z0-9+/=\s]+$/i;
 const INLINE_PDF = /^data:application\/pdf;base64,[A-Za-z0-9+/=\s]+$/i;
 const WEB_URL = /^https?:\/\/[^\s<>"']+$/i;
