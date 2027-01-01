@@ -4,12 +4,13 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  Matches,
   Min,
   Max,
   MinLength,
   MaxLength,
 } from 'class-validator';
-import { IsCalendarDate, IsMediaSource } from '../../common/validators';
+import { IsCalendarDate, IsMediaSource, MAX_IMAGE_SOURCE_LENGTH, TIME_OF_DAY } from '../../common/validators';
 import { SportType } from '../../database/entities/user-sports-interest.entity';
 import { TournamentFormat, TournamentStatus } from '../../database/entities/tournament.entity';
 
@@ -67,6 +68,11 @@ export class UpdateTournamentDto {
   @IsCalendarDate()
   registrationDeadline?: string;
 
+  /** When play begins on the first day, in Sri Lanka time. Null clears it. */
+  @IsOptional()
+  @Matches(TIME_OF_DAY, { message: 'startTime must be a time in the form HH:MM' })
+  startTime?: string | null;
+
   @IsOptional()
   @IsString()
   venueId?: string;
@@ -86,6 +92,7 @@ export class UpdateTournamentDto {
 
   @IsOptional()
   @IsMediaSource()
+  @MaxLength(MAX_IMAGE_SOURCE_LENGTH, { message: 'The banner is too large. Choose a smaller image' })
   bannerImageUrl?: string;
 }
 

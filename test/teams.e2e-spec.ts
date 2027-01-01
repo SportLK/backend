@@ -70,6 +70,75 @@ describe('teams and squads', () => {
     expect(detail.text).not.toMatch(/\+94 77 (000 0000|123 4567)/);
   });
 
+  it('lists a manager\'s new team at once, with its logo and description', async () => {
+    const manager = await t.manager();
+    const logoUrl = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+    const team = await t.api('post', '/teams', manager.token).send({
+      managerId: manager.id, teamName: unique('Instant'), sportType: 'CRICKET', teamBio: 'Weekend side', logoUrl,
+    });
+    expect(team.status).toBe(201);
+    const listed = (await t.api('get', `/teams?search=${team.body.teamName}`)).body;
+    expect(listed).toEqual([expect.objectContaining({ id: team.body.id, status: 'ACTIVE', teamBio: 'Weekend side', logoUrl })]);
+  });
+
+  it('lets only team managers create teams, and only for themselves', async () => {
+    const [manager, organizer, player, admin] = await Promise.all([t.manager(), t.organizer(), t.register(), t.admin()]);
+    const body = { managerId: manager.id, teamName: unique('Nobody'), sportType: 'FUTSAL' };
+    expect((await t.api('post', '/teams')).status).toBe(401);
+    for (const other of [organizer, player, admin]) {
+      expect((await t.api('post', '/teams', other.token).send({ ...body, managerId: other.id })).status).toBe(403);
+    }
+    expect((await t.api('post', '/admin/teams', admin.token).send(body)).status).toBe(404);
+    expect((await t.api('post', '/teams', (await t.manager()).token).send(body)).status).toBe(403);
+    expect((await t.api('get', `/teams?search=${body.teamName}`)).body).toEqual([]);
+  });
+
+  it('refuses a logo that would not fit in the database', async () => {
+    const manager = await t.manager();
+    const team = await t.team(manager);
+    const res = await t.api('patch', `/teams/${team.id}`, manager.token).send({ logoUrl: `data:image/png;base64,${'A'.repeat(70000)}` });
+    expect(res.status).toBe(400);
+    expect(res.text).toContain('too large');
+  });
+
+  it('lets an admin delete a team, with its unplayed fixtures and entries, and tells the people affected', async () => {
+    const [manager, organizer, admin] = await Promise.all([t.manager(), t.organizer(), t.admin()]);
+    const { id, teamIds } = await t.filledTournament(organizer, manager, 2);
+    const [gone, opponent] = teamIds;
+    await t.db.query("INSERT INTO matches (home_team_id, away_team_id, scheduled_start_time) VALUES (?, ?, '2030-01-01')", [opponent, gone]);
+
+    for (const other of [manager, organizer]) {
+      expect((await t.api('delete', `/admin/teams/${gone}`, other.token)).status).toBe(403);
+    }
+    await t.api('delete', `/admin/teams/${gone}`, admin.token).expect(200);
+
+    expect((await t.api('get', `/teams/${gone}`)).status).toBe(404);
+    expect((await t.api('get', `/teams/${opponent}`)).status).toBe(200);
+    for (const table of ['team_members', 'tournament_registrations']) {
+      expect(await t.db.query(`SELECT id FROM ${table} WHERE team_id = ?`, [gone])).toEqual([]);
+    }
+    expect(await t.db.query('SELECT id FROM matches WHERE ? IN (home_team_id, away_team_id)', [gone])).toEqual([]);
+    expect((await t.api('get', `/tournaments/${id}/registrations`)).body).toHaveLength(1);
+    const titles = await t.db.query('SELECT notification_title t FROM notifications WHERE recipient_id IN (?, ?)', [manager.id, organizer.id]);
+    expect(titles.map((row: any) => row.t)).toEqual(expect.arrayContaining(['Team removed', 'Team removed from your tournament']));
+    expect((await t.api('delete', `/admin/teams/${gone}`, admin.token)).status).toBe(404);
+  });
+
+  it('keeps a team that has results or is in a running tournament', async () => {
+    const [manager, organizer, admin] = await Promise.all([t.manager(), t.organizer(), t.admin()]);
+    const { id, teamIds } = await t.filledTournament(organizer, manager, 2);
+    await t.api('patch', `/tournaments/${id}`, organizer.token).send({ tournamentStatus: 'ONGOING' }).expect(200);
+    const running = await t.api('delete', `/admin/teams/${teamIds[0]}`, admin.token);
+    expect([running.status, running.body.message]).toEqual([409, expect.stringContaining('Suspend the team instead')]);
+
+    const [a, b] = [await t.team(manager), await t.team(manager)];
+    await t.db.query(
+      "INSERT INTO matches (home_team_id, away_team_id, scheduled_start_time, match_status, winner_team_id) VALUES (?, ?, '2026-01-01', 'COMPLETED', ?)",
+      [a.id, b.id, a.id]);
+    for (const team of [a, b]) expect((await t.api('delete', `/admin/teams/${team.id}`, admin.token)).status).toBe(409);
+    expect((await t.rounds(id))[0].matches[0].match).toBeTruthy();
+  });
+
   it('gives simultaneous team reports different numbers', async () => {
     const [manager, reporter] = await Promise.all([t.manager(), t.register()]);
     const team = await t.team(manager);

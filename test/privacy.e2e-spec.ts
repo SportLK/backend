@@ -77,7 +77,7 @@ describe('public endpoints and access control', () => {
     ['get', '/users'], ['get', '/reports'], ['get', '/role-applications'], ['get', '/notifications/admin/all'],
     ['get', '/admin/teams'], ['get', '/admin/teams/reports'], ['get', '/admin/tournaments'], ['get', '/admin/tournaments/reports'],
     ['post', '/notifications/admin/broadcast'], ['post', '/venues'], ['patch', '/venues/1'], ['delete', '/venues/1'],
-    ['delete', '/admin/tournaments/1'], ['post', '/admin/teams/1/suspend'],
+    ['delete', '/admin/tournaments/1'], ['post', '/admin/teams/1/suspend'], ['delete', '/admin/teams/1'],
   ] as const)('%s %s is admin-only', async (method, path) => {
     expect((await t.api(method, path)).status).toBe(401);
     expect((await t.api(method, path, organizer.token)).status).toBe(403);

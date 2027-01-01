@@ -1,5 +1,5 @@
 import { IsEnum, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
-import { IsMediaSource } from '../../common/validators';
+import { IsMediaSource, MAX_IMAGE_SOURCE_LENGTH } from '../../common/validators';
 import { SportType } from '../../database/entities/user-sports-interest.entity';
 
 export class CreateTeamDto {
@@ -18,6 +18,7 @@ export class CreateTeamDto {
 
   @IsOptional()
   @IsMediaSource()
+  @MaxLength(MAX_IMAGE_SOURCE_LENGTH, { message: 'The logo is too large. Choose a smaller image' })
   logoUrl?: string;
 
   @IsOptional()

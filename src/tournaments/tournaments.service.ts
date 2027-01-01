@@ -658,7 +658,9 @@ export class TournamentsService {
     await manager.delete(TournamentBracket, { tournamentId });
     await manager.delete(Match, { tournamentId });
 
-    const kickOff = new Date(tournament.startDate).getTime();
+    const kickOff = new Date(
+      tournament.startTime ? `${tournament.startDate}T${tournament.startTime}:00+05:30` : tournament.startDate,
+    ).getTime();
     const interval = (dto.matchIntervalMinutes || 90) * 60000;
     let scheduled = 0;
     const schedule = async (homeTeamId: string, awayTeamId: string) => {

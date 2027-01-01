@@ -100,6 +100,15 @@ export class Tournament {
   @Column({ name: 'start_date', type: 'date' })
   startDate: string;
 
+  /** HH:MM in Sri Lanka time; empty when the organizer has not set one. */
+  @Column({
+    name: 'start_time',
+    type: 'time',
+    nullable: true,
+    transformer: { to: (value) => value, from: (value: string | null) => value?.slice(0, 5) ?? null },
+  })
+  startTime: string | null;
+
   @Column({ name: 'end_date', type: 'date' })
   endDate: string;
 

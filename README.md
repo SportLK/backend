@@ -87,7 +87,20 @@ The answer is the same whether or not an account exists, so delivery problems ap
 
 ## 🗄️ Database changes
 
-The schema is never synchronized automatically on TiDB Cloud or when `NODE_ENV=production`. Run `npm run db:init:tidb` against a development database first, take a backup, then run it against production.
+The schema is never synchronized automatically on TiDB Cloud or when `NODE_ENV=production`. Run `npm run db:init:tidb` against a development database first, take a backup, then run it against production. Run it before starting a new version of the API: for example, tournaments need the `start_time` column and fail without it.
+
+Team logos and tournament banners are stored inside their row as data URLs, so the API refuses any over 65,000 characters. The app shrinks pictures to fit.
+
+### Who can do what
+
+Teams and tournaments are listed as soon as they are created; nobody approves them.
+
+| | Team manager | Organizer | Admin |
+| --- | --- | --- | --- |
+| Teams | Create, and edit their own | View | View, suspend, delete |
+| Tournaments | Register teams | Create, and edit or delete their own | View, suspend, delete |
+
+A team that has results or is in a running tournament cannot be deleted, only suspended. Becoming a team manager or organizer still needs an approved application.
 
 ### Time zones
 
